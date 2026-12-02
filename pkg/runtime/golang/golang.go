@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sst/sst/v3/internal/fs"
 	"github.com/sst/sst/v3/pkg/process"
@@ -55,6 +56,7 @@ func namesPackage(gomod string, src string) bool {
 func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtime.BuildOutput, error) {
 	r.mut.Lock()
 	defer r.mut.Unlock()
+	start := time.Now()
 	var properties Properties
 	json.Unmarshal(input.Properties, &properties)
 
@@ -105,6 +107,7 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 		Sourcemaps: []string{},
 		Errors:     []string{},
 		Out:        root,
+		Duration:   time.Since(start),
 	}, nil
 }
 
