@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -17,14 +18,21 @@ type sources struct {
 	root string
 	// folders of the packages it imports, nil when they aren't known
 	dirs map[string]bool
-	// files they embed
-	files map[string]bool
+	// patterns of what each of those packages embeds, by its folder
+	embeds map[string][]string
+	// go.mod of the module and of the ones it replaces with a folder
+	gomods map[string]bool
 }
 
 // uses is whether a change to the file can change the function.
 func (s *sources) uses(file string) bool {
-	if s.files[file] || file == filepath.Join(s.root, "go.mod") || file == filepath.Join(s.root, "go.sum") {
+	if s.gomods[file] || file == filepath.Join(s.root, "go.mod") || file == filepath.Join(s.root, "go.sum") {
 		return true
+	}
+	for dir, patterns := range s.embeds {
+		if embeds(dir, patterns, file) {
+			return true
+		}
 	}
 	if !strings.HasSuffix(file, ".go") {
 		return false
@@ -36,11 +44,29 @@ func (s *sources) uses(file string) bool {
 	return s.dirs[filepath.Dir(file)] && !strings.HasSuffix(file, "_test.go")
 }
 
+// embeds is whether a package in dir embeds the file, new ones included. A
+// folder that matches a pattern is embedded with what's in it.
+func embeds(dir string, patterns []string, file string) bool {
+	rel, err := filepath.Rel(dir, file)
+	if err != nil || !filepath.IsLocal(rel) {
+		return false
+	}
+	for _, pattern := range patterns {
+		pattern = strings.TrimPrefix(pattern, "all:")
+		for name := filepath.ToSlash(rel); name != "."; name = path.Dir(name) {
+			if ok, _ := path.Match(pattern, name); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // findSources asks `go list` what the package at src, from root, imports. It's
 // what Node.js gets from esbuild's metafile. Packages of other modules are left
 // out, as the module cache doesn't change, but not those replaced by a folder.
 func findSources(ctx context.Context, root string, src string, env []string) (*sources, error) {
-	cmd := process.CommandContext(ctx, "go", "list", "-deps", "-json=Dir,Standard,Module,EmbedFiles", src)
+	cmd := process.CommandContext(ctx, "go", "list", "-deps", "-json=Dir,Standard,Module,EmbedPatterns", src)
 	cmd.Dir = root
 	// Go uses PWD for its paths when it's the folder it runs in. The watcher
 	// reports the paths below the project's, which can be a link.
@@ -66,16 +92,16 @@ func findSources(ctx context.Context, root string, src string, env []string) (*s
 }
 
 func readSources(r io.Reader, root string) (*sources, error) {
-	result := &sources{root: root, dirs: map[string]bool{}, files: map[string]bool{}}
+	result := &sources{root: root, dirs: map[string]bool{}, embeds: map[string][]string{}, gomods: map[string]bool{}}
 	for dec := json.NewDecoder(r); ; {
 		var pkg struct {
 			Dir      string
 			Standard bool
 			Module   *struct {
-				Version string
-				Replace *struct{ Version string }
+				Version, GoMod string
+				Replace        *struct{ Version string }
 			}
-			EmbedFiles []string
+			EmbedPatterns []string
 		}
 		if err := dec.Decode(&pkg); err == io.EOF {
 			return result, nil
@@ -94,8 +120,11 @@ func readSources(r io.Reader, root string) (*sources, error) {
 			continue
 		}
 		result.dirs[pkg.Dir] = true
-		for _, name := range pkg.EmbedFiles {
-			result.files[filepath.Join(pkg.Dir, name)] = true
+		if len(pkg.EmbedPatterns) > 0 {
+			result.embeds[pkg.Dir] = pkg.EmbedPatterns
+		}
+		if pkg.Module != nil && pkg.Module.GoMod != "" {
+			result.gomods[pkg.Module.GoMod] = true
 		}
 	}
 }
