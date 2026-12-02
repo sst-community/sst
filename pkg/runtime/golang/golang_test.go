@@ -82,6 +82,177 @@ func TestBuildDoesNotDependOnTheCommit(t *testing.T) {
 	}
 }
 
+// A handler is a path in its module or a package of it, and `go build` takes a
+// path that doesn't start with a dot for a package.
+func TestBuildFindsTheHandler(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/fn\n\ngo 1.21\n")
+	write("main.go", "package main\n\nfunc main() {}\n")
+	write("functions/api/main.go", "package main\n\nfunc main() {}\n")
+	// as the docs have it: the go.mod's folder, then the module's name
+	write("nested/go.mod", "module some_module\n\ngo 1.21\n")
+	write("nested/main.go", "package main\n\nfunc main() {}\n")
+	t.Chdir(dir)
+
+	for _, handler := range []string{
+		".",
+		"main.go",
+		"functions/api",
+		"functions/api/main.go",
+		filepath.Join(dir, "functions/api"),
+		"example.com/fn/functions/api",
+		"nested/some_module",
+	} {
+		t.Run(handler, func(t *testing.T) {
+			input := &runtime.BuildInput{
+				CfgPath:    filepath.Join(dir, "sst.config.ts"),
+				FunctionID: "fn",
+				Handler:    handler,
+				Runtime:    "go",
+				Properties: json.RawMessage(`{}`),
+			}
+			if err := os.MkdirAll(input.Out(), 0755); err != nil {
+				t.Fatal(err)
+			}
+			output, err := New().Build(context.Background(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(output.Errors) > 0 {
+				t.Fatal(output.Errors)
+			}
+		})
+	}
+}
+
+// A folder can have the name of its module. The documented form, the go.mod's
+// folder and then the module's name, is still the package.
+func TestBuildTellsAPackageFromAFolder(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	program := func(says string) string {
+		return "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Print(\"" + says + "\") }\n"
+	}
+	write("root/go.mod", "module api\n\ngo 1.21\n")
+	write("root/main.go", program("module"))
+	write("root/api/main.go", program("folder"))
+	write("folder/go.mod", "module api\n\ngo 1.21\n")
+	write("folder/api/main.go", program("folder"))
+	write("deep/go.mod", "module functions\n\ngo 1.21\n")
+	write("deep/main.go", program("module"))
+	write("deep/functions/api/main.go", program("folder"))
+	t.Chdir(dir)
+
+	for handler, want := range map[string]string{
+		"root/api":           "module",
+		"folder/api":         "folder",
+		"deep/functions/api": "folder",
+	} {
+		t.Run(handler, func(t *testing.T) {
+			input := &runtime.BuildInput{
+				CfgPath:    filepath.Join(dir, "sst.config.ts"),
+				FunctionID: "fn",
+				Handler:    handler,
+				Runtime:    "go",
+				Dev:        true,
+				Properties: json.RawMessage(`{}`),
+			}
+			if err := os.MkdirAll(input.Out(), 0755); err != nil {
+				t.Fatal(err)
+			}
+			output, err := New().Build(context.Background(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(output.Errors) > 0 {
+				t.Fatal(output.Errors)
+			}
+			got, err := exec.Command(filepath.Join(input.Out(), "bootstrap")).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != want {
+				t.Fatalf("built the %s, want the %s", got, want)
+			}
+		})
+	}
+}
+
+// The Go build ID hashes every source file that fed the build, the code the
+// linker drops included. A change to a package that many functions import must
+// only change the binaries of those that use what changed.
+func TestBuildDoesNotDependOnUnreachableCode(t *testing.T) {
+	// an ambient GOFLAGS=-ldflags=-buildid= would make this pass without the fix
+	t.Setenv("GOFLAGS", "")
+	dir := t.TempDir()
+	write := func(name, content string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/fn\n\ngo 1.21\n")
+	write("main.go", "package main\n\nimport \"example.com/fn/lib\"\n\nfunc main() { println(lib.Used()) }\n")
+	write("lib/used.go", "package lib\n\nfunc Used() string { return \"used\" }\n")
+	write("lib/unused.go", "package lib\n\nfunc Unused() string { return \"before\" }\n")
+
+	input := &runtime.BuildInput{
+		CfgPath:    filepath.Join(dir, "sst.config.ts"),
+		FunctionID: "fn",
+		Handler:    dir,
+		Runtime:    "go",
+		Properties: json.RawMessage(`{}`),
+	}
+	if err := os.MkdirAll(input.Out(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	build := func() [32]byte {
+		t.Helper()
+		output, err := New().Build(context.Background(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(output.Errors) > 0 {
+			t.Fatal(output.Errors)
+		}
+		data, err := os.ReadFile(filepath.Join(input.Out(), "bootstrap"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha256.Sum256(data)
+	}
+
+	first := build()
+	write("lib/unused.go", "package lib\n\nfunc Unused() string { return \"after\" }\n")
+	if build() != first {
+		t.Error("the binary changed with code it doesn't reach, want the same bytes")
+	}
+	write("lib/used.go", "package lib\n\nfunc Used() string { return \"changed\" }\n")
+	if build() == first {
+		t.Error("the binary didn't change with code it reaches")
+	}
+}
+
 func TestBuildConcurrency(t *testing.T) {
 	function, all := flag.SST_BUILD_CONCURRENCY_FUNCTION, flag.SST_BUILD_CONCURRENCY
 	t.Cleanup(func() {

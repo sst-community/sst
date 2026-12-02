@@ -15,6 +15,7 @@ import (
 	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/process"
 	"github.com/sst/sst/v3/pkg/runtime"
+	"golang.org/x/mod/modfile"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -48,6 +49,21 @@ type Properties struct {
 	Architecture string `json:"architecture"`
 }
 
+// namesPackage reports whether src, a path from the go.mod's folder, is also the
+// import path of a package of the module, which is the documented handler.
+func namesPackage(gomod string, src string) bool {
+	data, err := os.ReadFile(gomod)
+	if err != nil {
+		return false
+	}
+	dir, ok := strings.CutPrefix(filepath.ToSlash(src)+"/", modfile.ModulePath(data)+"/")
+	if !ok {
+		return false
+	}
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(gomod), dir, "*.go"))
+	return len(files) > 0
+}
+
 func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtime.BuildOutput, error) {
 	if err := r.concurrency.Acquire(ctx, 1); err != nil {
 		return nil, err
@@ -63,11 +79,18 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 	// root of go project
 	root := filepath.Dir(gomod)
 	src, _ := filepath.Rel(root, input.Handler)
+	// `go build` takes a path that doesn't start with a dot for a package. A
+	// handler that isn't on disk is one, such as the module's name.
+	if fs.Exists(input.Handler) && !namesPackage(gomod, src) {
+		src = "." + string(filepath.Separator) + src
+	}
 	out := filepath.Join(input.Out(), "bootstrap")
 	args := []string{"build"}
 	env := os.Environ()
 	if !input.Dev {
-		args = append(args, "-ldflags", "-s -w")
+		// no Go build ID in the binary, as it hashes every source file that fed
+		// the build, or a change to code the linker drops changes it
+		args = append(args, "-ldflags", "-s -w -buildid=")
 		// no revision or commit time in the binary, or every commit changes it
 		args = append(args, "-buildvcs=false")
 		env = append(env, "CGO_ENABLED=0")
