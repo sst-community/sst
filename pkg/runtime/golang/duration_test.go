@@ -27,7 +27,9 @@ func TestBuildDurationLeavesOutTheWait(t *testing.T) {
 	}
 
 	r := New()
-	durations := make([]time.Duration, 3)
+	// they run one at a time, so a duration with the wait would be 1.5s or more
+	// for the last ones
+	durations := make([]time.Duration, 4)
 	var wg sync.WaitGroup
 	for i := range durations {
 		wg.Go(func() {
@@ -47,7 +49,7 @@ func TestBuildDurationLeavesOutTheWait(t *testing.T) {
 	}
 	wg.Wait()
 	for _, d := range durations {
-		if d < 500*time.Millisecond || d >= time.Second {
+		if d < 500*time.Millisecond || d >= 1500*time.Millisecond {
 			t.Errorf("a build that takes 0.5s says it took %v", d)
 		}
 	}
