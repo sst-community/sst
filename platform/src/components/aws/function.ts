@@ -550,7 +550,7 @@ export interface FunctionArgs {
    * might be in `packages/functions/go` and `some_module` is the name of the
    * module.
    *
-   * It can also be the path to a `main` package or a Go file inside the module. For
+   * It can also be the path to a `main` package inside the module. For
    * example, `packages/functions/go/cmd/api`.
    *
    * You can refer to [this example of deploying a Go function](/docs/examples/#aws-lambda-go).
