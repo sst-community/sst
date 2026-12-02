@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/runtime"
 )
 
@@ -78,5 +79,34 @@ func TestBuildDoesNotDependOnTheCommit(t *testing.T) {
 	second := build()
 	if first != second {
 		t.Fatal("the binary changed with the commit, want the same bytes")
+	}
+}
+
+func TestBuildConcurrency(t *testing.T) {
+	function, all := flag.SST_BUILD_CONCURRENCY_FUNCTION, flag.SST_BUILD_CONCURRENCY
+	t.Cleanup(func() {
+		flag.SST_BUILD_CONCURRENCY_FUNCTION, flag.SST_BUILD_CONCURRENCY = function, all
+	})
+	for _, c := range []struct {
+		name, function, all string
+		want                int
+	}{
+		{"the default", "", "", 4},
+		{"set for functions", "8", "2", 8},
+		{"set the deprecated way", "", "3", 3},
+		{"zero", "0", "", 1},
+		{"not a number", "many", "", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			flag.SST_BUILD_CONCURRENCY_FUNCTION, flag.SST_BUILD_CONCURRENCY = c.function, c.all
+			r := New()
+			got := 0
+			for got < 100 && r.concurrency.TryAcquire(1) {
+				got++
+			}
+			if got != c.want {
+				t.Errorf("got %d builds at once, want %d", got, c.want)
+			}
+		})
 	}
 }
