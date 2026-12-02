@@ -72,8 +72,10 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 	// they share, so the first one takes every slot and fills it for the rest.
 	slots := int64(0)
 	r.first.Do(func() {
-		slots = r.limit
-		r.concurrency.TryAcquire(slots)
+		// nothing else has a slot yet
+		if r.concurrency.TryAcquire(r.limit) {
+			slots = r.limit
+		}
 	})
 	if slots == 0 {
 		slots = 1

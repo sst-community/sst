@@ -300,6 +300,12 @@ func TestFirstBuildRunsAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	function, all := flag.SST_BUILD_CONCURRENCY_FUNCTION, flag.SST_BUILD_CONCURRENCY
+	t.Cleanup(func() {
+		flag.SST_BUILD_CONCURRENCY_FUNCTION, flag.SST_BUILD_CONCURRENCY = function, all
+	})
+	flag.SST_BUILD_CONCURRENCY_FUNCTION, flag.SST_BUILD_CONCURRENCY = "4", ""
+
 	r := New()
 	var wg sync.WaitGroup
 	for i := range 4 {
