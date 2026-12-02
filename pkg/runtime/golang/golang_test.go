@@ -132,3 +132,64 @@ func TestBuildFindsTheHandler(t *testing.T) {
 		})
 	}
 }
+
+// A folder can have the name of its module. The documented form, the go.mod's
+// folder and then the module's name, is still the package.
+func TestBuildTellsAPackageFromAFolder(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	program := func(says string) string {
+		return "package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Print(\"" + says + "\") }\n"
+	}
+	write("root/go.mod", "module api\n\ngo 1.21\n")
+	write("root/main.go", program("module"))
+	write("root/api/main.go", program("folder"))
+	write("folder/go.mod", "module api\n\ngo 1.21\n")
+	write("folder/api/main.go", program("folder"))
+	write("deep/go.mod", "module functions\n\ngo 1.21\n")
+	write("deep/main.go", program("module"))
+	write("deep/functions/api/main.go", program("folder"))
+	t.Chdir(dir)
+
+	for handler, want := range map[string]string{
+		"root/api":           "module",
+		"folder/api":         "folder",
+		"deep/functions/api": "folder",
+	} {
+		t.Run(handler, func(t *testing.T) {
+			input := &runtime.BuildInput{
+				CfgPath:    filepath.Join(dir, "sst.config.ts"),
+				FunctionID: "fn",
+				Handler:    handler,
+				Runtime:    "go",
+				Dev:        true,
+				Properties: json.RawMessage(`{}`),
+			}
+			if err := os.MkdirAll(input.Out(), 0755); err != nil {
+				t.Fatal(err)
+			}
+			output, err := New().Build(context.Background(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(output.Errors) > 0 {
+				t.Fatal(output.Errors)
+			}
+			got, err := exec.Command(filepath.Join(input.Out(), "bootstrap")).Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != want {
+				t.Fatalf("built the %s, want the %s", got, want)
+			}
+		})
+	}
+}
