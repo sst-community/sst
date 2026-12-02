@@ -7,6 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sst/sst/v3/pkg/flag"
@@ -279,5 +282,56 @@ func TestBuildConcurrency(t *testing.T) {
 				t.Errorf("got %d builds at once, want %d", got, c.want)
 			}
 		})
+	}
+}
+
+// Builds that start together on an empty cache each compile the packages they
+// share. The first one runs alone, so it fills the cache for the others.
+func TestFirstBuildRunsAlone(t *testing.T) {
+	// a `go` that records when it starts and ends
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "log")
+	script := "#!/bin/sh\necho start >> " + log + "\nsleep 0.3\necho end >> " + log + "\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.com/fn\n\ngo 1.21\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	r := New()
+	var wg sync.WaitGroup
+	for i := range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			output, err := r.Build(context.Background(), &runtime.BuildInput{
+				CfgPath:    filepath.Join(dir, "sst.config.ts"),
+				FunctionID: "fn" + strconv.Itoa(i),
+				Handler:    dir,
+				Runtime:    "go",
+				Properties: json.RawMessage(`{}`),
+			})
+			if err != nil || len(output.Errors) > 0 {
+				t.Errorf("build: %v %v", err, output)
+			}
+		}()
+	}
+	wg.Wait()
+
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Fields(string(data))
+	if len(lines) != 8 {
+		t.Fatalf("got %d lines, want a start and an end for each of 4 builds: %v", len(lines), lines)
+	}
+	if lines[0] != "start" || lines[1] != "end" {
+		t.Errorf("the first build didn't run alone: %v", lines)
+	}
+	if lines[2] != "start" || lines[3] != "start" {
+		t.Errorf("the rest didn't run at once: %v", lines)
 	}
 }

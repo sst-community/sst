@@ -21,6 +21,8 @@ import (
 
 type Runtime struct {
 	concurrency *semaphore.Weighted
+	limit       int64
+	first       sync.Once
 	// each function's folder, which ShouldRebuild reads while a build runs
 	dirMut      sync.Mutex
 	directories map[string]string
@@ -37,6 +39,7 @@ func New() *Runtime {
 	weight = max(weight, 1)
 	return &Runtime{
 		concurrency: semaphore.NewWeighted(weight),
+		limit:       weight,
 		directories: map[string]string{},
 	}
 }
@@ -65,10 +68,20 @@ func namesPackage(gomod string, src string) bool {
 }
 
 func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtime.BuildOutput, error) {
-	if err := r.concurrency.Acquire(ctx, 1); err != nil {
-		return nil, err
+	// Builds that start together on an empty cache each compile the packages
+	// they share, so the first one takes every slot and fills it for the rest.
+	slots := int64(0)
+	r.first.Do(func() {
+		slots = r.limit
+		r.concurrency.TryAcquire(slots)
+	})
+	if slots == 0 {
+		slots = 1
+		if err := r.concurrency.Acquire(ctx, slots); err != nil {
+			return nil, err
+		}
 	}
-	defer r.concurrency.Release(1)
+	defer r.concurrency.Release(slots)
 	var properties Properties
 	json.Unmarshal(input.Properties, &properties)
 
