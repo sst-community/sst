@@ -74,7 +74,9 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 	args := []string{"build"}
 	env := os.Environ()
 	if !input.Dev {
-		args = append(args, "-ldflags", "-s -w")
+		// no Go build ID in the binary, as it hashes every source file that fed
+		// the build, or a change to code the linker drops changes it
+		args = append(args, "-ldflags", "-s -w -buildid=")
 		// no revision or commit time in the binary, or every commit changes it
 		args = append(args, "-buildvcs=false")
 		env = append(env, "CGO_ENABLED=0")
