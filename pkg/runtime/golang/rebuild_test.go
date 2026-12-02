@@ -34,8 +34,9 @@ func TestShouldRebuild(t *testing.T) {
 	write("go.mod", "module example.com/app\n\ngo 1.21\n\nrequire example.com/lib v1.0.0\n\nreplace example.com/lib => ../lib\n")
 	write("../lib/go.mod", "module example.com/lib\n\ngo 1.21\n")
 	write("../lib/lib.go", "package lib\n\nfunc Name() string { return \"lib\" }\n")
-	write("first/main.go", "package main\n\nimport (\n\t_ \"embed\"\n\n\t\"example.com/app/shared\"\n\t\"example.com/lib\"\n)\n\n//go:embed page.html\nvar page string\n\nfunc main() { println(page, shared.Name(), lib.Name()) }\n")
+	write("first/main.go", "package main\n\nimport (\n\t_ \"embed\"\n\n\t\"example.com/app/shared\"\n\t\"example.com/lib\"\n)\n\n//go:embed page.html\nvar page string\n\n//go:embed testdata/sample.go\nvar sample string\n\nfunc main() { println(page, sample, shared.Name(), lib.Name()) }\n")
 	write("first/page.html", "<p></p>\n")
+	write("first/testdata/sample.go", "package sample\n")
 	write("second/main.go", "package main\n\nfunc main() {}\n")
 	write("shared/shared.go", "package shared\n\nimport \"example.com/app/shared/inner\"\n\nfunc Name() string { return inner.Name() }\n")
 	write("shared/inner/inner.go", "package inner\n\nfunc Name() string { return \"inner\" }\n")
@@ -66,6 +67,7 @@ func TestShouldRebuild(t *testing.T) {
 	}{
 		{"first/main.go", true, false},
 		{"first/page.html", true, false},
+		{"first/testdata/sample.go", true, false},
 		{"first/new.go", true, false},
 		{"first/main_test.go", false, false},
 		{"second/main.go", false, true},

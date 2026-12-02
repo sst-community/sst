@@ -23,9 +23,11 @@ type sources struct {
 
 // uses is whether a change to the file can change the function.
 func (s *sources) uses(file string) bool {
+	if s.files[file] || file == filepath.Join(s.root, "go.mod") || file == filepath.Join(s.root, "go.sum") {
+		return true
+	}
 	if !strings.HasSuffix(file, ".go") {
-		return s.files[file] ||
-			file == filepath.Join(s.root, "go.mod") || file == filepath.Join(s.root, "go.sum")
+		return false
 	}
 	if s.dirs == nil {
 		rel, err := filepath.Rel(s.root, file)
