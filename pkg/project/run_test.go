@@ -108,6 +108,28 @@ func TestPushPartialsWhenInterrupted(t *testing.T) {
 	}
 }
 
+// The event loop asks for a push before it hands an event to the UI, so it
+// can't wait while a slow push is going on.
+func TestRequestPartialDoesNotWait(t *testing.T) {
+	requests := make(chan int, 1)
+	asked := make(chan struct{})
+	go func() {
+		for range 3 {
+			requestPartial(requests)
+		}
+		close(asked)
+	}()
+	select {
+	case <-asked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("asking for a push waited for the one before it")
+	}
+	// The state is read when it's pushed, so one covers them all
+	if len(requests) != 1 {
+		t.Errorf("got %d pending requests, want 1", len(requests))
+	}
+}
+
 // Pulumi checks the state's integrity again when it completes an update, after
 // the summary: a state that fails it fails Pulumi with no error in the events,
 // only in what Pulumi printed.
