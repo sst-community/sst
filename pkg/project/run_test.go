@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestEventLogRestarted(t *testing.T) {
@@ -62,5 +63,46 @@ func TestEventLogRestarted(t *testing.T) {
 		if got := eventLogRestarted(file, read, []byte(first)); got != c.want {
 			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// An interrupted deploy can be killed while Pulumi winds down, so its state is
+// pushed at the interrupt, and after it as Pulumi goes on.
+func TestPushPartialsWhenInterrupted(t *testing.T) {
+	interrupted := make(chan struct{})
+	stopped := make(chan struct{})
+	requests := make(chan int, 1)
+	pushes := make(chan struct{}, 100)
+	returned := make(chan struct{})
+	go func() {
+		pushPartials(interrupted, stopped, requests, func() { pushes <- struct{}{} })
+		close(returned)
+	}()
+	// Well under the few seconds after which the state is pushed anyway
+	pushed := func(when string) {
+		t.Helper()
+		select {
+		case <-pushes:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("the state wasn't pushed %s", when)
+		}
+	}
+
+	close(interrupted)
+	pushed("at the interrupt")
+	select {
+	case <-pushes:
+		t.Fatal("the interrupt pushed the state more than once")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	requests <- 1
+	pushed("on a request after the interrupt")
+
+	close(stopped)
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the pushes didn't stop")
 	}
 }
