@@ -7,24 +7,39 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/sst/sst/v3/internal/fs"
+	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/process"
 	"github.com/sst/sst/v3/pkg/runtime"
 	"golang.org/x/mod/modfile"
+	"golang.org/x/sync/semaphore"
 )
 
 type Runtime struct {
-	mut sync.Mutex
+	concurrency *semaphore.Weighted
+	limit       int64
+	first       sync.Once
 	// each function's folder, which ShouldRebuild reads while a build runs
 	dirMut      sync.Mutex
 	directories map[string]string
 }
 
 func New() *Runtime {
+	weight := int64(4)
+	if flag.SST_BUILD_CONCURRENCY_FUNCTION != "" {
+		weight, _ = strconv.ParseInt(flag.SST_BUILD_CONCURRENCY_FUNCTION, 10, 64)
+	} else if flag.SST_BUILD_CONCURRENCY != "" {
+		weight, _ = strconv.ParseInt(flag.SST_BUILD_CONCURRENCY, 10, 64)
+	}
+	// with none, a build would wait forever
+	weight = max(weight, 1)
 	return &Runtime{
+		concurrency: semaphore.NewWeighted(weight),
+		limit:       weight,
 		directories: map[string]string{},
 	}
 }
@@ -53,8 +68,22 @@ func namesPackage(gomod string, src string) bool {
 }
 
 func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtime.BuildOutput, error) {
-	r.mut.Lock()
-	defer r.mut.Unlock()
+	// Builds that start together on an empty cache each compile the packages
+	// they share, so the first one takes every slot and fills it for the rest.
+	slots := int64(0)
+	r.first.Do(func() {
+		// nothing else has a slot yet
+		if r.concurrency.TryAcquire(r.limit) {
+			slots = r.limit
+		}
+	})
+	if slots == 0 {
+		slots = 1
+		if err := r.concurrency.Acquire(ctx, slots); err != nil {
+			return nil, err
+		}
+	}
+	defer r.concurrency.Release(slots)
 	var properties Properties
 	json.Unmarshal(input.Properties, &properties)
 
