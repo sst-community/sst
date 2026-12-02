@@ -110,8 +110,8 @@ type BuildOutput struct {
 	Duration time.Duration `json:"-"`
 }
 
-// BuildEvent says a deploy built a function. In sst dev, the function loop says
-// it with an event of its own.
+// BuildEvent says a deploy built a function. sst dev leaves it out, as its
+// function and worker loops say it with events of their own.
 type BuildEvent struct {
 	FunctionID string
 	Handler    string

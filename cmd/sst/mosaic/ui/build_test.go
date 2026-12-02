@@ -19,10 +19,12 @@ func printed(t *testing.T, events ...any) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
 	u := New(context.Background(), WithSilent, WithLog(file))
 	for _, event := range events {
 		u.Event(event)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
 	}
 	data, err := os.ReadFile(file.Name())
 	if err != nil {
