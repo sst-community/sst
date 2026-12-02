@@ -85,6 +85,8 @@ func TestBuildDoesNotDependOnTheCommit(t *testing.T) {
 // linker drops included. A change to a package that many functions import must
 // only change the binaries of those that use what changed.
 func TestBuildDoesNotDependOnUnreachableCode(t *testing.T) {
+	// an ambient GOFLAGS=-ldflags=-buildid= would make this pass without the fix
+	t.Setenv("GOFLAGS", "")
 	dir := t.TempDir()
 	write := func(name, content string) {
 		path := filepath.Join(dir, name)
