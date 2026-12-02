@@ -49,6 +49,11 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 	// root of go project
 	root := filepath.Dir(gomod)
 	src, _ := filepath.Rel(root, input.Handler)
+	// `go build` takes a path that doesn't start with a dot for a package. A
+	// handler that isn't on disk is one, such as the module's name.
+	if fs.Exists(input.Handler) {
+		src = "." + string(filepath.Separator) + src
+	}
 	out := filepath.Join(input.Out(), "bootstrap")
 	args := []string{"build"}
 	env := os.Environ()

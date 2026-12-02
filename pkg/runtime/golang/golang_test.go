@@ -80,3 +80,55 @@ func TestBuildDoesNotDependOnTheCommit(t *testing.T) {
 		t.Fatal("the binary changed with the commit, want the same bytes")
 	}
 }
+
+// A handler is a path in its module or a package of it, and `go build` takes a
+// path that doesn't start with a dot for a package.
+func TestBuildFindsTheHandler(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		path := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/fn\n\ngo 1.21\n")
+	write("main.go", "package main\n\nfunc main() {}\n")
+	write("functions/api/main.go", "package main\n\nfunc main() {}\n")
+	// as the docs have it: the go.mod's folder, then the module's name
+	write("nested/go.mod", "module some_module\n\ngo 1.21\n")
+	write("nested/main.go", "package main\n\nfunc main() {}\n")
+	t.Chdir(dir)
+
+	for _, handler := range []string{
+		".",
+		"main.go",
+		"functions/api",
+		"functions/api/main.go",
+		filepath.Join(dir, "functions/api"),
+		"example.com/fn/functions/api",
+		"nested/some_module",
+	} {
+		t.Run(handler, func(t *testing.T) {
+			input := &runtime.BuildInput{
+				CfgPath:    filepath.Join(dir, "sst.config.ts"),
+				FunctionID: "fn",
+				Handler:    handler,
+				Runtime:    "go",
+				Properties: json.RawMessage(`{}`),
+			}
+			if err := os.MkdirAll(input.Out(), 0755); err != nil {
+				t.Fatal(err)
+			}
+			output, err := New().Build(context.Background(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(output.Errors) > 0 {
+				t.Fatal(output.Errors)
+			}
+		})
+	}
+}
