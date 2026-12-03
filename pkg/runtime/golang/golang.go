@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sst/sst/v3/internal/fs"
 	"github.com/sst/sst/v3/pkg/flag"
@@ -85,6 +86,7 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 		}
 	}
 	defer r.concurrency.Release(slots)
+	start := time.Now()
 	var properties Properties
 	json.Unmarshal(input.Properties, &properties)
 
@@ -138,6 +140,7 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 		Sourcemaps: []string{},
 		Errors:     []string{},
 		Out:        root,
+		Duration:   time.Since(start),
 	}, nil
 }
 
