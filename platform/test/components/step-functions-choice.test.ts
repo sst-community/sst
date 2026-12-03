@@ -151,6 +151,82 @@ describe("Choice afterwards", () => {
     );
   });
 
+  it("leaves a branch that goes straight to the given state as it is", async () => {
+    const join = new Pass({ name: "Join" });
+    const definition = new Pass({ name: "Start" })
+      .next(
+        new Choice({ name: "Decide" })
+          .when("{% $states.input.work %}", new Pass({ name: "Work" }))
+          .otherwise(join),
+      )
+      .afterwards()
+      .next(join);
+
+    const { StartAt, States } = await build(definition);
+    expect(StartAt).toBe("Start");
+    expect(States.Decide.Default).toBe("Join");
+    expect(States.Work.Next).toBe("Join");
+    expect(States.Join.Next).toBeUndefined();
+    expect(States.Join.End).toBe(true);
+  });
+
+  it("leaves a branch that goes straight to the given state as it is when a chain follows it", async () => {
+    const join = new Pass({ name: "Join" });
+    join.next(new Pass({ name: "Last" }));
+    const definition = new Choice({ name: "Decide" })
+      .when("{% $states.input.work %}", new Pass({ name: "Work" }))
+      .otherwise(join)
+      .afterwards()
+      .next(join);
+
+    const { StartAt, States } = await build(definition);
+    expect(StartAt).toBe("Decide");
+    expect(States.Work.Next).toBe("Join");
+    expect(States.Join.Next).toBe("Last");
+    expect(States.Last.End).toBe(true);
+  });
+
+  it("leaves a branch already linked to the given state as it is", async () => {
+    const work = new Pass({ name: "Work" });
+    const join = new Pass({ name: "Join" });
+    work.next(join);
+    const definition = new Pass({ name: "Start" })
+      .next(
+        new Choice({ name: "Decide" })
+          .when("{% $states.input.work %}", work)
+          .otherwise(new Pass({ name: "Skip" })),
+      )
+      .afterwards()
+      .next(join);
+
+    const { StartAt, States } = await build(definition);
+    expect(StartAt).toBe("Start");
+    expect(States.Work.Next).toBe("Join");
+    expect(States.Skip.Next).toBe("Join");
+    expect(States.Join.End).toBe(true);
+  });
+
+  it("doesn't throw when every branch that can continue already goes to the given state", async () => {
+    const work = new Pass({ name: "Work" });
+    const join = new Pass({ name: "Join" });
+    work.next(join);
+    const definition = new Pass({ name: "Start" })
+      .next(
+        new Choice({ name: "Decide" })
+          .when("{% $states.input.work %}", work)
+          .otherwise(new Fail({ name: "Bad" })),
+      )
+      .afterwards()
+      .next(join)
+      .next(new Pass({ name: "Last" }));
+
+    const { StartAt, States } = await build(definition);
+    expect(StartAt).toBe("Start");
+    expect(States.Work.Next).toBe("Join");
+    expect(States.Join.Next).toBe("Last");
+    expect(States.Bad).toEqual({ Type: "Fail", QueryLanguage: "JSONata" });
+  });
+
   it("starts a Parallel branch at the Choice when given the state after it", async () => {
     const decision = new Choice({ name: "Decide" })
       .when("{% true %}", new Pass({ name: "A" }))

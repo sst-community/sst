@@ -87,9 +87,12 @@ export class Choice extends State {
    *
    * A branch continues from its last state. So if a branch `a` already has a
    * next state, as in `a.next(b)`, it's `b` that continues to the given state.
-   * Branches that end in a `Succeed` or `Fail` state stay as they are. If a branch
-   * is another `Choice` state, its own branches continue to the given state. A
-   * `Choice` state without `otherwise` still fails when no condition matches.
+   * Branches that end in a `Succeed` or `Fail` state stay as they are, and so do
+   * branches that already go to the given state. If a branch is another `Choice`
+   * state, its own branches continue to the given state. A `Choice` state
+   * without `otherwise` still fails when no condition matches. The states a
+   * `catch` goes to stay as they are too: an error still goes where its `catch`
+   * sends it.
    *
    * It returns an object with a `next` method that takes that state. `next`
    * returns the given state, so you can keep adding states with `next`.
@@ -105,18 +108,44 @@ export class Choice extends State {
    * .afterwards()
    * .next(sendReceipt);
    * ```
+   *
+   * To continue to a chain of states, pass the first state of the chain, and
+   * add the rest with `next` on what it returns. `a.next(b)` returns `b`, so
+   * passing it continues to `b` and `a` doesn't run.
+   *
+   * ```ts
+   * sst.aws.StepFunctions.choice({
+   *   // ...
+   * })
+   * .when("{% $states.input.status === 'unpaid' %}", makePayment)
+   * .otherwise(skipPayment)
+   * .afterwards()
+   * .next(sendReceipt)
+   * .next(archive);
+   * ```
    */
   public afterwards() {
     return {
       next: <T extends State>(state: T): T => {
-        const ends = this.getEnds();
-        if (!ends.length)
+        // A branch that already goes to the given state is left as it is:
+        // pointing its last state at the given state would make a loop.
+        const ends = this.getEnds(new Set([state]));
+        if (!ends.length && !this.reaches(state))
           throw new Error(
             `The "${this.name}" state has no branch that can continue to "${state.name}". Each branch ends in a Succeed or Fail state, or there are no branches yet.`,
           );
         return this.addNextToEnds(ends, state);
       },
     };
+  }
+
+  /**
+   * Whether a branch already goes to the given state.
+   */
+  private reaches(state: State) {
+    const seen = new Set<State>();
+    this.getEnds(seen);
+    return seen.has(state);
   }
 
   /**
