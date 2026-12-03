@@ -64,3 +64,20 @@ func TestDeployBuildDuration(t *testing.T) {
 		}
 	}
 }
+
+// A deploy that runs a preview first, as with a policy, checks or a move, runs
+// the program, and builds each function, in each phase. It says a function's
+// build once.
+func TestDeployBuildOncePerFunction(t *testing.T) {
+	got := printed(t,
+		&runtime.BuildEvent{FunctionID: "Fn", Handler: "./src/api.handler", Duration: 800 * time.Millisecond},
+		&runtime.BuildEvent{FunctionID: "Fn", Handler: "./src/api.handler", Duration: 1500 * time.Millisecond},
+		&runtime.BuildEvent{FunctionID: "Fn", Handler: "./src/api.handler", Duration: 1600 * time.Millisecond},
+		&runtime.BuildEvent{FunctionID: "Other", Handler: "./src/other.handler", Duration: 2 * time.Second},
+		&runtime.BuildEvent{FunctionID: "Other", Handler: "./src/other.handler", Duration: 2 * time.Second},
+	)
+	want := "|  Build       src/api.handler (1.5s)\n|  Build       src/other.handler (2.0s)"
+	if strings.TrimSpace(got) != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
