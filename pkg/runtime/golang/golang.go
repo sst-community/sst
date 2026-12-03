@@ -108,6 +108,8 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 		args = append(args, "-ldflags", "-s -w -buildid=")
 		// no revision or commit time in the binary, or every commit changes it
 		args = append(args, "-buildvcs=false")
+		// no paths of the source files in the binary, or another folder changes it
+		args = append(args, "-trimpath")
 		env = append(env, "CGO_ENABLED=0")
 		env = append(env, "GOOS=linux")
 		env = append(env, "GOARCH=amd64")

@@ -341,3 +341,53 @@ func TestFirstBuildRunsAlone(t *testing.T) {
 		t.Errorf("the rest didn't run at once: %v", lines)
 	}
 }
+
+// The binary holds the paths of its source files. The same code in another
+// folder, as in CI, a worktree or someone else's clone, must build the same.
+func TestBuildDoesNotDependOnTheFolder(t *testing.T) {
+	// an ambient GOFLAGS=-trimpath would make this pass without the fix
+	t.Setenv("GOFLAGS", "")
+	build := func() [32]byte {
+		t.Helper()
+		dir := t.TempDir()
+		for name, content := range map[string]string{
+			"go.mod":     "module example.com/fn\n\ngo 1.21\n",
+			"main.go":    "package main\n\nimport \"example.com/fn/lib\"\n\nfunc main() { println(lib.Name()) }\n",
+			"lib/lib.go": "package lib\n\nfunc Name() string { return \"lib\" }\n",
+		} {
+			path := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		input := &runtime.BuildInput{
+			CfgPath:    filepath.Join(dir, "sst.config.ts"),
+			FunctionID: "fn",
+			Handler:    dir,
+			Runtime:    "go",
+			Properties: json.RawMessage(`{}`),
+		}
+		if err := os.MkdirAll(input.Out(), 0755); err != nil {
+			t.Fatal(err)
+		}
+		output, err := New().Build(context.Background(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(output.Errors) > 0 {
+			t.Fatal(output.Errors)
+		}
+		data, err := os.ReadFile(filepath.Join(input.Out(), "bootstrap"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha256.Sum256(data)
+	}
+	first, second := build(), build()
+	if first != second {
+		t.Error("the binary changed with the folder it's built in, want the same bytes")
+	}
+}
