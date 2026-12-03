@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	esbuild "github.com/evanw/esbuild/pkg/api"
 	"github.com/sst/sst/v3/internal/fs"
@@ -37,6 +39,7 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 
 	r.concurrency.Acquire(ctx, 1)
 	defer r.concurrency.Release(1)
+	start := time.Now()
 	var properties NodeProperties
 	json.Unmarshal(input.Properties, &properties)
 
@@ -327,6 +330,7 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 		Handler:    handler,
 		Errors:     errors,
 		Sourcemaps: sourcemaps,
+		Duration:   time.Since(start),
 	}, nil
 }
 
@@ -458,9 +462,7 @@ func parseBunCatalogSource(data []byte) (catalogSource, bool, error) {
 			if source.Catalogs == nil {
 				source.Catalogs = map[string]map[string]string{}
 			}
-			for name, catalog := range workspaceSource.Catalogs {
-				source.Catalogs[name] = catalog
-			}
+			maps.Copy(source.Catalogs, workspaceSource.Catalogs)
 		}
 	}
 	if source.Catalog == nil && len(source.Catalogs) == 0 {
