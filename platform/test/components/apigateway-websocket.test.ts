@@ -1,4 +1,4 @@
-import { describe, beforeAll, beforeEach, it, expect } from "vitest";
+import { describe, beforeAll, beforeEach, it, expect, vi } from "vitest";
 import * as pulumi from "@pulumi/pulumi";
 import { acm } from "@pulumi/aws";
 
@@ -225,9 +225,12 @@ describe("ApiGatewayWebSocket domain", function () {
     new ApiGatewayWebSocket("CertDomain", {
       domain: { name: "ws.example.com", dns: false, cert: cert.arn },
     });
-    await settle();
 
     const certUrn = await (cert.urn as any).promise();
+    // the domain name registers once the certificate's ARN is known
+    await vi.waitFor(() => {
+      expect(dependencies.has("CertDomainDomainName")).toBe(true);
+    });
     expect(dependencies.get("CertDomainDomainName")).toContain(certUrn);
   });
 
