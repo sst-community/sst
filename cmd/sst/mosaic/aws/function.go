@@ -536,7 +536,8 @@ func function(ctx context.Context, input input) {
 	}
 	builds := map[string]*runtime.BuildOutput{}
 	// the functions whose last build failed, which a save builds again as it
-	// can be their fix
+	// can be their fix. A function is in builds or here, never in both: record
+	// puts it in one and takes it out of the other.
 	failedBuilds := map[string]bool{}
 	targets := map[string]*runtime.BuildInput{}
 

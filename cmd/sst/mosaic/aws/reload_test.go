@@ -548,6 +548,13 @@ func TestReloadAfterAFailedBuild(t *testing.T) {
 		case <-time.After(5 * time.Second):
 			t.Fatalf("%s: saving didn't build the function", what)
 		}
+		// and nothing else is built after it
+		time.Sleep(3 * rebuildDelay)
+		select {
+		case <-builds:
+			t.Fatalf("%s: saving built the function twice", what)
+		default:
+		}
 	}
 	saved("a save that still doesn't build", true)
 	h.runtime.failBuilds.Store(false)
