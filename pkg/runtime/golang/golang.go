@@ -23,9 +23,10 @@ type Runtime struct {
 	concurrency *semaphore.Weighted
 	limit       int64
 	first       sync.Once
-	// each function's folder, which ShouldRebuild reads while a build runs
-	dirMut      sync.Mutex
-	directories map[string]string
+	// what each function is built from, which ShouldRebuild reads while a build
+	// runs
+	sourcesMut sync.Mutex
+	sources    map[string]*sources
 }
 
 func New() *Runtime {
@@ -40,7 +41,7 @@ func New() *Runtime {
 	return &Runtime{
 		concurrency: semaphore.NewWeighted(weight),
 		limit:       weight,
-		directories: map[string]string{},
+		sources:     map[string]*sources{},
 	}
 }
 
@@ -123,14 +124,15 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 	cmd.Env = env
 	slog.Info("running go build", "cmd", cmd.Args)
 	output, err := cmd.CombinedOutput()
+	if input.Dev {
+		abs, _ := filepath.Abs(root)
+		r.remember(ctx, input.FunctionID, abs, src, env, err == nil)
+	}
 	if err != nil {
 		return &runtime.BuildOutput{
 			Errors: []string{string(output)},
 		}, nil
 	}
-	r.dirMut.Lock()
-	r.directories[input.FunctionID], _ = filepath.Abs(root)
-	r.dirMut.Unlock()
 	return &runtime.BuildOutput{
 		Handler:    "bootstrap",
 		Sourcemaps: []string{},
@@ -172,19 +174,8 @@ func (r *Runtime) ValidateHandler(input *runtime.BuildInput) error {
 }
 
 func (r *Runtime) ShouldRebuild(functionID string, file string) bool {
-	if !strings.HasSuffix(file, ".go") {
-		return false
-	}
-	r.dirMut.Lock()
-	match, ok := r.directories[functionID]
-	r.dirMut.Unlock()
-	if !ok {
-		return false
-	}
-	slog.Info("checking if file needs to be rebuilt", "file", file, "match", match)
-	rel, err := filepath.Rel(match, file)
-	if err != nil {
-		return false
-	}
-	return !strings.HasPrefix(rel, "..")
+	r.sourcesMut.Lock()
+	sources, ok := r.sources[functionID]
+	r.sourcesMut.Unlock()
+	return ok && sources.uses(file)
 }
