@@ -30,8 +30,8 @@ func TestEventThatPanicsIsRecovered(t *testing.T) {
 // a panic would crash the process just the same.
 func TestFooterMessageThatPanicsIsRecovered(t *testing.T) {
 	f := NewFooter()
-	f.handle((*apitype.ResourcePreEvent)(nil), 80)
-	f.handle(&project.StackCommandEvent{Command: "deploy"}, 80)
+	f.handle((*apitype.ResourcePreEvent)(nil), 80, 24)
+	f.handle(&project.StackCommandEvent{Command: "deploy"}, 80, 24)
 	if !f.started || f.mode != ProgressModeDeploy {
 		t.Error("the message after the panic wasn't handled")
 	}
