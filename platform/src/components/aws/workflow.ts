@@ -36,8 +36,8 @@ export interface WorkflowArgs
   /**
    * The language runtime for the workflow.
    *
-   * AWS Lambda durable functions currently support `"nodejs22.x"`, `"nodejs24.x"`, and
-   * `"python3.13"`.
+   * AWS Lambda durable functions currently support `"nodejs22.x"`,
+   * `"nodejs24.x"`, `"nodejs26.x"`, and `"python3.13"`.
    *
    * @default `"nodejs24.x"`
    * @example
@@ -47,7 +47,7 @@ export interface WorkflowArgs
    * }
    * ```
    */
-  runtime?: "nodejs22.x" | "nodejs24.x" | "python3.13";
+  runtime?: "nodejs22.x" | "nodejs24.x" | "nodejs26.x" | "python3.13";
   /**
    * Number of days to retain the workflow execution state.
    *
