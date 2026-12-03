@@ -522,3 +522,32 @@ func TestReloadDoesNotHandAStoppedWorkerAnInvocation(t *testing.T) {
 	default:
 	}
 }
+
+// A function whose build failed is built again when a file it uses is saved,
+// as a function that built is, so the fix says whether it works. It was built
+// only at its next invocation.
+func TestReloadAfterAFailedBuild(t *testing.T) {
+	h := newHarness(t, &fakeRuntime{handle: echo, rebuild: true})
+	h.runtime.failBuilds.Store(true)
+	h.addFunction("Fn")
+	b := h.bridge("Fn")
+	if _, err := b.invoke("first"); err == nil {
+		t.Fatal("the invocation was answered, and its build failed")
+	}
+
+	builds := bus.Subscribe(&FunctionBuildEvent{})
+	defer bus.Unsubscribe(builds)
+	h.runtime.failBuilds.Store(false)
+	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	select {
+	case evt := <-builds:
+		if errs := evt.(*FunctionBuildEvent).Errors; len(errs) > 0 {
+			t.Fatalf("the build after the fix failed: %v", errs)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("saving the fix didn't build the function")
+	}
+	if got, err := b.invoke("second"); err != nil || got != "echo second" {
+		t.Fatalf("got %q, %v, want %q", got, err, "echo second")
+	}
+}
