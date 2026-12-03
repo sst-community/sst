@@ -65,6 +65,8 @@ type UI struct {
 	hasUpdate  bool
 	options    *Options
 	log        *os.File
+	// the functions whose build the command said
+	built map[string]bool
 }
 
 type Options struct {
@@ -165,6 +167,7 @@ func (u *UI) reset() {
 	u.parents = map[string]string{}
 	u.dedupe = map[string]bool{}
 	u.timing = map[string]time.Time{}
+	u.built = map[string]bool{}
 	u.buffer = []interface{}{}
 }
 
@@ -263,8 +266,10 @@ func (u *UI) Event(unknown interface{}) {
 		u.printEvent(TEXT_SUCCESS, "Build", withDuration(u.functionName(evt.FunctionID), evt.Duration))
 
 	case *runtime.BuildEvent:
-		// a line for every function it has is too much for a deploy
-		if evt.Duration > time.Second {
+		// A line for every function it has is too much for a deploy. One that
+		// previews first builds in each phase, and says it once.
+		if evt.Duration > time.Second && !u.built[evt.FunctionID] {
+			u.built[evt.FunctionID] = true
 			u.printEvent(TEXT_SUCCESS, "Build", withDuration(strings.TrimPrefix(evt.Handler, "./"), evt.Duration))
 		}
 
