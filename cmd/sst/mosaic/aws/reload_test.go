@@ -524,8 +524,8 @@ func TestReloadDoesNotHandAStoppedWorkerAnInvocation(t *testing.T) {
 }
 
 // A function whose build failed is built again when a file it uses is saved,
-// as a function that built is, so the fix says whether it works. It was built
-// only at its next invocation.
+// as a function that built is, so the fix says whether it works, and so does a
+// save that still doesn't build. It was built only at its next invocation.
 func TestReloadAfterAFailedBuild(t *testing.T) {
 	h := newHarness(t, &fakeRuntime{handle: echo, rebuild: true})
 	h.runtime.failBuilds.Store(true)
@@ -537,16 +537,21 @@ func TestReloadAfterAFailedBuild(t *testing.T) {
 
 	builds := bus.Subscribe(&FunctionBuildEvent{})
 	defer bus.Unsubscribe(builds)
-	h.runtime.failBuilds.Store(false)
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
-	select {
-	case evt := <-builds:
-		if errs := evt.(*FunctionBuildEvent).Errors; len(errs) > 0 {
-			t.Fatalf("the build after the fix failed: %v", errs)
+	saved := func(what string, wantFailed bool) {
+		t.Helper()
+		bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+		select {
+		case evt := <-builds:
+			if errs := evt.(*FunctionBuildEvent).Errors; (len(errs) > 0) != wantFailed {
+				t.Fatalf("%s: the build's errors are %v", what, errs)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s: saving didn't build the function", what)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("saving the fix didn't build the function")
 	}
+	saved("a save that still doesn't build", true)
+	h.runtime.failBuilds.Store(false)
+	saved("the fix", false)
 	if got, err := b.invoke("second"); err != nil || got != "echo second" {
 		t.Fatalf("got %q, %v, want %q", got, err, "echo second")
 	}

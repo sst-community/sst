@@ -934,7 +934,9 @@ func function(ctx context.Context, input input) {
 						stopWhenDone(worker)
 					}
 				}
+				// record puts it back in one of the two once it's built
 				delete(builds, functionID)
+				delete(failedBuilds, functionID)
 				toBuild = append(toBuild, target)
 				break
 			}
