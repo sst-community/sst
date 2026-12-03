@@ -535,6 +535,9 @@ func function(ctx context.Context, input input) {
 		stoppedAt[workerID] = time.Now()
 	}
 	builds := map[string]*runtime.BuildOutput{}
+	// the functions whose last build failed, which a save builds again as it
+	// can be their fix
+	failedBuilds := map[string]bool{}
 	targets := map[string]*runtime.BuildInput{}
 
 	// whether a build wrote its handler into its output folder when it was made,
@@ -558,8 +561,10 @@ func function(ctx context.Context, input input) {
 		}
 		if err != nil || len(build.Errors) > 0 {
 			delete(builds, functionID)
+			failedBuilds[functionID] = true
 			return nil
 		}
+		delete(failedBuilds, functionID)
 		builds[functionID] = build
 		handlerBuilt[functionID] = handlerFileExists(build)
 		return build
@@ -914,7 +919,8 @@ func function(ctx context.Context, input input) {
 
 	rebuild := func(paths map[string]bool) {
 		toBuild := []*runtime.BuildInput{}
-		for functionID := range builds {
+		functionIDs := append(slices.Collect(maps.Keys(builds)), slices.Collect(maps.Keys(failedBuilds))...)
+		for _, functionID := range functionIDs {
 			target, ok := targets[functionID]
 			if !ok {
 				continue
@@ -928,7 +934,9 @@ func function(ctx context.Context, input input) {
 						stopWhenDone(worker)
 					}
 				}
+				// record puts it back in one of the two once it's built
 				delete(builds, functionID)
+				delete(failedBuilds, functionID)
 				toBuild = append(toBuild, target)
 				break
 			}
@@ -1080,6 +1088,7 @@ func function(ctx context.Context, input input) {
 					stopWhenDone(info)
 				}
 				builds = map[string]*runtime.BuildOutput{}
+				failedBuilds = map[string]bool{}
 				// the functions with a worker are built at once, not one by one
 				// in this loop as each is invoked, and restartAfterBuild starts
 				// again those of the ones invoked last
