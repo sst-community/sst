@@ -1203,12 +1203,17 @@ export interface CdnDomainArgs extends DomainArgs {
 // @public
 class Choice extends State {
     constructor(args: ChoiceArgs);
+    afterwards(): {
+        next: <T extends State>(state: T) => T;
+    };
     // (undocumented)
     protected args: ChoiceArgs;
     // @internal (undocumented)
     assertStateNameUnique(states?: Map<string, State>): void;
     // @internal (undocumented)
     assertStateNotReused(states?: Map<State, string>, graphId?: string): void;
+    // @internal (undocumented)
+    getEnds(seen?: Set<State>): State[];
     // @internal (undocumented)
     getPermissions(opts?: ComponentResourceOptions): FunctionPermissionArgs[];
     otherwise(next: State): this;
@@ -4873,7 +4878,10 @@ abstract class State {
     // (undocumented)
     protected addChildGraph<T extends State>(state: T): T;
     // (undocumented)
+    protected addChoiceBranch(state: State): void;
+    // (undocumented)
     protected addNext<T extends State>(state: T): T;
+    protected addNextToEnds<T extends State>(ends: State[], state: T): T;
     // (undocumented)
     protected addRetry(args?: RetryArgs): this;
     // (undocumented)
@@ -4889,6 +4897,10 @@ abstract class State {
     }[];
     // (undocumented)
     protected _childGraphStates: State[];
+    // (undocumented)
+    protected _choiceState?: State;
+    // @internal
+    getEnds(seen?: Set<State>): State[];
     // @internal (undocumented)
     getHead(): State;
     // @internal

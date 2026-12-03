@@ -447,25 +447,18 @@ func (p *Project) run(ctx context.Context, input *StackInput) error {
 	advisories := map[string]bool{}
 
 	partial := make(chan int, 1000)
-	partialContext, partialCancel := context.WithCancel(ctx)
+	// Not ended by an interrupt: pushes go on while Pulumi winds down
+	partialContext, partialCancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer partialCancel()
 	partialDone := make(chan error)
 	go func() {
 		if input.Command == "diff" {
 			return
 		}
-		for {
-			select {
-			case <-partialContext.Done():
-				partialDone <- nil
-				return
-			case <-partial:
-				workdir.PushPartial(update.ID)
-			case <-time.After(time.Second * 5):
-				workdir.PushPartial(update.ID)
-				continue
-			}
-		}
+		pushPartials(ctx.Done(), partialContext.Done(), partial, func() {
+			workdir.PushPartial(update.ID)
+		})
+		partialDone <- nil
 	}()
 
 	err = cmd.Start()
@@ -926,4 +919,22 @@ func (p *Project) removeTransport() {
 // be rewritten empty, and the developer still needs the types they had.
 func generatesTypes(input *StackInput, complete *CompleteEvent) bool {
 	return !(input.Command == "remove" && len(complete.Links) == 0)
+}
+
+// pushPartials pushes the state while Pulumi runs, on each request and every
+// few seconds, until it's stopped. An interrupt is pushed on at once, as what
+// interrupted the run can kill it next, and the pushes go on after it.
+func pushPartials(interrupted <-chan struct{}, stopped <-chan struct{}, requests <-chan int, push func()) {
+	for {
+		select {
+		case <-interrupted:
+			// once, as a closed channel is always ready
+			interrupted = nil
+		case <-stopped:
+			return
+		case <-requests:
+		case <-time.After(time.Second * 5):
+		}
+		push()
+	}
 }

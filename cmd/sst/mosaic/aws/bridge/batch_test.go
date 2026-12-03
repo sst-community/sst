@@ -143,8 +143,24 @@ func sortedByIndex(packets []Packet) []Packet {
 // packets takes about as many round trips as it has requests over that.
 func TestWriterKeepsRequestsInFlight(t *testing.T) {
 	conn := &batchPackets{delay: 100 * time.Millisecond}
+	// A request ends once publishesInFlight were in flight, however long the
+	// next ones take to make: with the race detector, one takes about 60 ms.
+	deadline := time.Now().Add(5 * time.Second)
+	conn.fail = func([]Packet) error {
+		for time.Now().Before(deadline) {
+			conn.mu.Lock()
+			all := conn.mostInFlight >= publishesInFlight
+			conn.mu.Unlock()
+			if all {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		return nil
+	}
+	body := message(6 << 20)
 	start := time.Now()
-	if err := writeMessage(t, conn, message(6<<20)); err != nil {
+	if err := writeMessage(t, conn, body); err != nil {
 		t.Fatal(err)
 	}
 	took := time.Since(start)

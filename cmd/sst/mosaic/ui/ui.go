@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ import (
 	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/global"
 	"github.com/sst/sst/v3/pkg/project"
+	"github.com/sst/sst/v3/pkg/runtime"
 	"github.com/sst/sst/v3/pkg/types/typescript"
 
 	"golang.org/x/crypto/ssh/terminal"
@@ -63,6 +65,8 @@ type UI struct {
 	hasUpdate  bool
 	options    *Options
 	log        *os.File
+	// the functions whose build the command said
+	built map[string]bool
 }
 
 type Options struct {
@@ -163,10 +167,20 @@ func (u *UI) reset() {
 	u.parents = map[string]string{}
 	u.dedupe = map[string]bool{}
 	u.timing = map[string]time.Time{}
+	u.built = map[string]bool{}
 	u.buffer = []interface{}{}
 }
 
 func (u *UI) Event(unknown interface{}) {
+	// The UI runs in the process that deploys with `sst deploy` and
+	// `sst dev --mode=basic`. An event it can't print is logged and skipped,
+	// so a bug here can't stop a deploy and leave the stage locked (#310).
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("ui event panicked", "event", fmt.Sprintf("%T", unknown), "err", r, "stack", string(debug.Stack()))
+			u.buffer = []interface{}{}
+		}
+	}()
 	if u.footer != nil {
 		defer u.footer.Send(unknown)
 	}
@@ -249,7 +263,15 @@ func (u *UI) Event(unknown interface{}) {
 			}
 			return
 		}
-		u.printEvent(TEXT_SUCCESS, "Build", u.functionName(evt.FunctionID))
+		u.printEvent(TEXT_SUCCESS, "Build", withDuration(u.functionName(evt.FunctionID), evt.Duration))
+
+	case *runtime.BuildEvent:
+		// A line for every function it has is too much for a deploy. One that
+		// previews first builds in each phase, and says it once.
+		if evt.Duration > time.Second && !u.built[evt.FunctionID] {
+			u.built[evt.FunctionID] = true
+			u.printEvent(TEXT_SUCCESS, "Build", withDuration(strings.TrimPrefix(evt.Handler, "./"), evt.Duration))
+		}
 
 	case *aws.FunctionErrorEvent:
 		if !u.matchFilter(evt.FunctionID) {
@@ -688,11 +710,15 @@ func (u *UI) functionName(functionID string) string {
 }
 
 func (u *UI) printProgress(barColor lipgloss.Style, label string, duration time.Duration, urn string) {
-	message := u.FormatURN(urn)
+	u.printEvent(barColor, label, withDuration(u.FormatURN(urn), duration))
+}
+
+// withDuration adds how long it took to the message, if it's over a second.
+func withDuration(message string, duration time.Duration) string {
 	if duration > time.Second {
 		message += fmt.Sprintf(" (%.1fs)", duration.Seconds())
 	}
-	u.printEvent(barColor, label, message)
+	return message
 }
 
 // update says when the last check found a newer SST, once for the UI, as

@@ -91,6 +91,9 @@ func Run(t *testing.T, o Options) {
 		if err != nil || len(entries) == 0 {
 			t.Fatalf("the build's folder %v has nothing in it: %v", build.Out, err)
 		}
+		if build.Duration <= 0 {
+			t.Error("the build doesn't say how long it took")
+		}
 	})
 
 	t.Run("runs the function on the runtime API", func(t *testing.T) {

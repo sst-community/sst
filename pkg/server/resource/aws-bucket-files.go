@@ -156,7 +156,7 @@ func (r *BucketFiles) upload(client *s3.Client, bucketName string, files []Bucke
 	for _, file := range files {
 		oldFile, exists := oldFilesMap[file.Key]
 		if exists && oldFile.Hash != nil && *oldFile.Hash == *file.Hash &&
-			oldFile.CacheControl == file.CacheControl &&
+			aws.ToString(oldFile.CacheControl) == aws.ToString(file.CacheControl) &&
 			oldFile.ContentType == file.ContentType {
 			continue
 		}
@@ -186,7 +186,7 @@ func (r *BucketFiles) uploadFiles(client *s3.Client, bucketName string, files []
 
 	// Start worker pool (10 workers)
 	numWorkers := 10
-	for i := 0; i < numWorkers; i++ {
+	for range numWorkers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

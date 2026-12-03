@@ -44,6 +44,11 @@ func TestFunctionForgetsEnvironmentsThatAreGone(t *testing.T) {
 	}
 	// the workers exit on idle, and the replies stop being sent again
 	time.Sleep(replyResends*replyResendEvery + time.Second)
+	// The fake runtime keeps every worker it started, about 1 MB for 1,000.
+	// That's the test's, not sst dev's.
+	h.runtime.startedMu.Lock()
+	h.runtime.started = nil
+	h.runtime.startedMu.Unlock()
 	runtime.GC()
 	runtime.ReadMemStats(&after)
 	if grew, limit := int64(after.HeapAlloc)-int64(before.HeapAlloc), int64(3<<20); grew > limit {
