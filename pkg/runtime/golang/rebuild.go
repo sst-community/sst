@@ -20,7 +20,8 @@ type sources struct {
 	dirs map[string]bool
 	// patterns of what each of those packages embeds, by its folder
 	embeds map[string][]string
-	// go.mod of the module and of the ones it replaces with a folder
+	// go.mod of the module and of the ones it replaces with a folder, and the
+	// workspace's go.work and go.work.sum
 	gomods map[string]bool
 }
 
@@ -88,6 +89,16 @@ func findSources(ctx context.Context, root string, src string, env []string) (*s
 	if err := cmd.Wait(); err != nil {
 		return nil, err
 	}
+	// a workspace changes what's built too
+	work := process.CommandContext(ctx, "go", "env", "GOWORK")
+	work.Dir = root
+	work.Env = cmd.Env
+	if out, err := work.Output(); err == nil {
+		if path := strings.TrimSpace(string(out)); path != "" && path != "off" {
+			result.gomods[path] = true
+			result.gomods[path+".sum"] = true
+		}
+	}
 	return result, nil
 }
 
@@ -130,12 +141,16 @@ func readSources(r io.Reader, root string) (*sources, error) {
 }
 
 // remember keeps what a build for sst dev was built from. When it isn't known,
-// a change to any Go file of the module builds the function again.
-func (r *Runtime) remember(ctx context.Context, functionID string, root string, src string, env []string) {
-	found, err := findSources(ctx, root, src, env)
-	if err != nil {
-		slog.Warn("couldn't find what the function imports", "functionID", functionID, "err", err)
-		found = &sources{root: root}
+// as after a build that failed, a change to any Go file of the module builds the
+// function again.
+func (r *Runtime) remember(ctx context.Context, functionID string, root string, src string, env []string, built bool) {
+	found := &sources{root: root}
+	if built {
+		var err error
+		if found, err = findSources(ctx, root, src, env); err != nil {
+			slog.Warn("couldn't find what the function imports", "functionID", functionID, "err", err)
+			found = &sources{root: root}
+		}
 	}
 	r.sourcesMut.Lock()
 	r.sources[functionID] = found

@@ -122,14 +122,14 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 	cmd.Env = env
 	slog.Info("running go build", "cmd", cmd.Args)
 	output, err := cmd.CombinedOutput()
+	if input.Dev {
+		abs, _ := filepath.Abs(root)
+		r.remember(ctx, input.FunctionID, abs, src, env, err == nil)
+	}
 	if err != nil {
 		return &runtime.BuildOutput{
 			Errors: []string{string(output)},
 		}, nil
-	}
-	if input.Dev {
-		abs, _ := filepath.Abs(root)
-		r.remember(ctx, input.FunctionID, abs, src, env)
 	}
 	return &runtime.BuildOutput{
 		Handler:    "bootstrap",

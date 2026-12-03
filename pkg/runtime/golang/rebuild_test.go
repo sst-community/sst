@@ -162,3 +162,126 @@ func TestShouldRebuildWhenImportsAreNotKnown(t *testing.T) {
 		}
 	}
 }
+
+// A build that fails doesn't say what the function imports, and the fix can be
+// in a package it didn't import before. Any Go file of its module counts then,
+// until it builds again.
+func TestShouldRebuildAfterAFailedBuild(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go isn't installed")
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, content string) string {
+		path := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	write("go.mod", "module example.com/app\n\ngo 1.21\n")
+	write("one/one.go", "package one\n\nfunc Name() string { return \"one\" }\n")
+	unused := write("unused/unused.go", "package unused\n")
+	main := write("main.go", "package main\n\nimport \"example.com/app/one\"\n\nfunc main() { println(one.Name()) }\n")
+
+	r := New()
+	input := &runtime.BuildInput{
+		CfgPath:    filepath.Join(root, "sst.config.ts"),
+		FunctionID: "fn",
+		Handler:    root,
+		Runtime:    "go",
+		Dev:        true,
+		Properties: json.RawMessage(`{}`),
+	}
+	if err := os.MkdirAll(input.Out(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	build := func(fails bool) {
+		t.Helper()
+		output, err := r.Build(context.Background(), input)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if failed := len(output.Errors) > 0; failed != fails {
+			t.Fatalf("the build failed: %v, want %v: %v", failed, fails, output.Errors)
+		}
+	}
+	build(false)
+
+	// it imports a new package, which doesn't compile
+	two := write("two/two.go", "package two\n\nfunc Name() string { return 2 }\n")
+	write("main.go", "package main\n\nimport (\n\t\"example.com/app/one\"\n\t\"example.com/app/two\"\n)\n\nfunc main() { println(one.Name(), two.Name()) }\n")
+	if !r.ShouldRebuild("fn", main) {
+		t.Fatal("a change to main.go doesn't rebuild it")
+	}
+	build(true)
+
+	// the fix
+	write("two/two.go", "package two\n\nfunc Name() string { return \"two\" }\n")
+	if !r.ShouldRebuild("fn", two) {
+		t.Fatal("after the build failed, fixing two/two.go doesn't rebuild it")
+	}
+	build(false)
+	if r.ShouldRebuild("fn", unused) {
+		t.Error("once it builds again, a package it doesn't import rebuilds it")
+	}
+}
+
+// In a workspace, go.work and go.work.sum change what's built, as go.mod and
+// go.sum do.
+func TestShouldRebuildInAWorkspace(t *testing.T) {
+	if _, err := exec.LookPath("go"); err != nil {
+		t.Skip("go isn't installed")
+	}
+	// Go finds the workspace from where it runs
+	t.Setenv("GOWORK", "")
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "app")
+	for name, content := range map[string]string{
+		"go.work":     "go 1.21\n\nuse ./app\n",
+		"app/go.mod":  "module example.com/app\n\ngo 1.21\n",
+		"app/main.go": "package main\n\nfunc main() {}\n",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := New()
+	input := &runtime.BuildInput{
+		CfgPath:    filepath.Join(root, "sst.config.ts"),
+		FunctionID: "fn",
+		Handler:    root,
+		Runtime:    "go",
+		Dev:        true,
+		Properties: json.RawMessage(`{}`),
+	}
+	if err := os.MkdirAll(input.Out(), 0755); err != nil {
+		t.Fatal(err)
+	}
+	output, err := r.Build(context.Background(), input)
+	if err != nil || len(output.Errors) > 0 {
+		t.Fatalf("build: %v %v", err, output)
+	}
+	for file, want := range map[string]bool{
+		"go.work":     true,
+		"go.work.sum": true,
+		"app/main.go": true,
+		"README.md":   false,
+	} {
+		if got := r.ShouldRebuild("fn", filepath.Join(dir, filepath.FromSlash(file))); got != want {
+			t.Errorf("%s: got %v, want %v", file, got, want)
+		}
+	}
+}
