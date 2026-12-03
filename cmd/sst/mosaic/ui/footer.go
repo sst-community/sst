@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -75,18 +77,41 @@ func (m *footer) Start(ctx context.Context) {
 			if !ok {
 				return
 			}
-			width, _, _ := terminal.GetSize(int(os.Stdout.Fd()))
-			switch evt := val.(type) {
-			case lineMsg:
-				m.clear()
-				fmt.Println(evt)
-			default:
-				m.Update(val)
-			}
-			next := m.View(width)
-			m.Render(width, next)
+			width, height, _ := terminal.GetSize(int(os.Stdout.Fd()))
+			m.handle(val, width, height)
 		}
 	}
+}
+
+// handle runs in the footer's own goroutine, where a panic would crash the
+// process, so a message it can't handle is logged and skipped (#310).
+func (m *footer) handle(val any, width int, height int) {
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("ui footer panicked", "message", fmt.Sprintf("%T", val), "err", r, "stack", string(debug.Stack()))
+		}
+	}()
+	switch evt := val.(type) {
+	case lineMsg:
+		m.clear()
+		fmt.Println(evt)
+	default:
+		m.Update(val)
+	}
+	next := fitHeight(m.View(width), height)
+	m.Render(width, next)
+}
+
+// fitHeight leaves out the resources in flight that don't fit the terminal, and
+// keeps the status line last. Render moves the cursor up to draw over the
+// previous footer, and it can't go above the top row, so a taller footer would
+// leave a copy of itself in the scrollback at every redraw.
+func fitHeight(view string, height int) string {
+	lines := strings.Split(view, "\n")
+	if height < 2 || len(lines) < height {
+		return view
+	}
+	return strings.Join(append(lines[:height-2], lines[len(lines)-1]), "\n")
 }
 
 func (m *footer) clear() {
