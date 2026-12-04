@@ -420,8 +420,8 @@ func TestGenerateLeavesUnchangedFiles(t *testing.T) {
 
 // Biome reads one biome-ignore-all comment at the top of a file. Without
 // format and assist in it, biome format and biome check still report the
-// generated files.
-func TestGenerateHeaderIgnoredByBiome(t *testing.T) {
+// generated files. This checks the comment text; it doesn't run Biome.
+func TestGenerateHeaderHasBiomeIgnoreAll(t *testing.T) {
 	dir := setupProject(t, map[string]string{})
 	sub := filepath.Join(dir, "packages", "api")
 	require.NoError(t, os.MkdirAll(sub, 0755))
