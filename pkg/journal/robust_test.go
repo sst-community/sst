@@ -118,6 +118,34 @@ func TestAFailedFinalSaveIsReported(t *testing.T) {
 	}
 }
 
+// After the last save the file is SST's: a remove that didn't finish writes
+// the marker of a stage on SST 5's components into it before the final push.
+// A push that saves first, as a partial one does, leaves it as it is.
+func TestASaveAfterCloseLeavesTheFile(t *testing.T) {
+	s, statePath := startOn(t)
+	path, lease := begin(t, s, "destroy")
+	code, body := call(t, s, "PATCH", path+"/journalentries", lease, creation(bucket(0)), false)
+	expect(t, "a bucket", code, http.StatusNoContent, body)
+	s.Close()
+	if err := s.Err(); err != nil {
+		t.Fatal(err)
+	}
+	marked := []byte(`{"version":3,"checkpoint":{"stack":"organization/bench/dev","latest":{"marked":true}}}` + "\n")
+	if err := os.WriteFile(statePath, marked, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, marked) {
+		t.Errorf("a save after Close rewrote the file:\n%s", got)
+	}
+}
+
 // An entry that makes Pulumi's replayer panic stops the update with an error,
 // and leaves the backend answering, instead of holding its lock forever.
 func TestAPanickingEntryStopsTheUpdate(t *testing.T) {

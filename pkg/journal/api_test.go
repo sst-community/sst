@@ -352,7 +352,8 @@ func TestStatusCodesOfAnUpdate(t *testing.T) {
 	code, body = call(t, s, "POST", update+"/events", lease, event, false)
 	expect(t, "single event", code, http.StatusOK, body)
 
-	for _, duration := range []int{-1, 301} {
+	// 18446744074 seconds overflow a time.Duration to about 0.29 s.
+	for _, duration := range []int{-1, 301, 18446744074} {
 		code, body = call(t, s, "POST", update+"/renew_lease", lease,
 			map[string]any{"token": "", "duration": duration}, false)
 		expect(t, fmt.Sprintf("renewing for %ds", duration), code, http.StatusBadRequest, body)

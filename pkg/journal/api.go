@@ -358,9 +358,12 @@ func (s *Server) renewLease(w http.ResponseWriter, r *http.Request, u *update) {
 	if _, ok := s.decode(w, r, &req, "duration", "token"); !ok {
 		return
 	}
-	if req.Duration < 0 || time.Duration(req.Duration)*time.Second > leaseDuration {
+	// Compared in seconds: multiplied into a time.Duration first, a duration
+	// of billions of seconds would overflow and pass.
+	longest := int(leaseDuration / time.Second)
+	if req.Duration < 0 || req.Duration > longest {
 		s.error(w, http.StatusBadRequest,
-			fmt.Sprintf("Renewal duration must be between 0 and %d seconds", int(leaseDuration/time.Second)))
+			fmt.Sprintf("Renewal duration must be between 0 and %d seconds", longest))
 		return
 	}
 	s.mu.Lock()
