@@ -875,6 +875,8 @@ var root = &cli.Command{
 					"```bash frame=\"none\"",
 					"sst remove --target MyComponent",
 					"```",
+					"",
+					"`SST_PULUMI_JOURNALING=true` applies here too, as it does to [`sst deploy`](#deploy).",
 				}, "\n"),
 			},
 			Flags: []cli.Flag{
@@ -1055,6 +1057,8 @@ var root = &cli.Command{
 					"```",
 					"",
 					"This is useful for cases where you want to ensure that your local state is in sync with your cloud provider. [Learn more about how state works](/docs/providers/#how-state-works).",
+					"",
+					"`SST_PULUMI_JOURNALING=true` applies here too, as it does to [`sst deploy`](#deploy).",
 				}, "\n"),
 			},
 			Flags: []cli.Flag{
