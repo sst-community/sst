@@ -359,7 +359,8 @@ func (s *Server) renewLease(w http.ResponseWriter, r *http.Request, u *update) {
 		return
 	}
 	if req.Duration < 0 || time.Duration(req.Duration)*time.Second > leaseDuration {
-		s.error(w, http.StatusBadRequest, "Renewal duration must be between 0 and 300 seconds")
+		s.error(w, http.StatusBadRequest,
+			fmt.Sprintf("Renewal duration must be between 0 and %d seconds", int(leaseDuration/time.Second)))
 		return
 	}
 	s.mu.Lock()
@@ -538,7 +539,7 @@ func (s *Server) checkpoint(w http.ResponseWriter, r *http.Request, u *update) {
 		return
 	}
 	if req.IsInvalid {
-		s.error(w, http.StatusBadRequest, "using the IsInvalid flag is not longer supported")
+		s.error(w, http.StatusBadRequest, "using the IsInvalid flag is no longer supported")
 		return
 	}
 	if isNull(req.Deployment) {
