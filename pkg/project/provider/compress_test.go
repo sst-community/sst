@@ -93,14 +93,19 @@ func TestGzipDecodePlainPassthrough(t *testing.T) {
 	}
 }
 
-func TestGzipDecodeInvalidGzip(t *testing.T) {
+func TestGzipDecodeInvalidGzipPassesThrough(t *testing.T) {
 	t.Parallel()
 
-	// Starts with the gzip magic bytes but is not a valid gzip stream.
+	// Starts with the gzip magic bytes but is not a valid gzip stream, as an
+	// encrypted secret's random nonce can. It is handed back unchanged.
 	invalid := []byte{0x1f, 0x8b, 0x00, 0x00}
-	_, err := gzipDecode(bytes.NewReader(invalid))
-	if err == nil {
-		t.Fatal("expected invalid gzip payload to return an error")
+	decoded, err := gzipDecode(bytes.NewReader(invalid))
+	if err != nil {
+		t.Fatalf("gzipDecode returned error: %v", err)
+	}
+	got, _ := io.ReadAll(decoded)
+	if !bytes.Equal(got, invalid) {
+		t.Fatalf("got % x, want % x", got, invalid)
 	}
 }
 

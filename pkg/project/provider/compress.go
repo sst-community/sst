@@ -28,7 +28,25 @@ func gzipDecode(r io.Reader) (io.Reader, error) {
 		return nil, err
 	}
 	if len(head) == 2 && head[0] == 0x1f && head[1] == 0x8b {
-		return gzip.NewReader(br)
+		data, err := io.ReadAll(br)
+		if err != nil {
+			return nil, err
+		}
+		if decoded, err := gunzip(data); err == nil {
+			return bytes.NewReader(decoded), nil
+		}
+		// Not gzip after all: an encrypted secret whose random nonce happens
+		// to start with the same two bytes. Hand it back as it is.
+		return bytes.NewReader(data), nil
 	}
 	return br, nil
+}
+
+func gunzip(data []byte) ([]byte, error) {
+	gr, err := gzip.NewReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	defer gr.Close()
+	return io.ReadAll(gr)
 }
