@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -135,7 +138,9 @@ func TestAwsHomeGetKeepsBytesThatOnlyLookGzipped(t *testing.T) {
 	}
 }
 
-// A compressed state that is cut short still fails to read.
+// Objects other than secrets that start with the gzip header are gunzipped
+// as before: a compressed state cut short fails in the home, with gzip's
+// error, and pulling it writes nothing.
 func TestTruncatedCompressedStateStillFails(t *testing.T) {
 	fake := &fakeR2{objects: map[string][]byte{}}
 	home := newFakeCloudflareHome(t, fake, true)
@@ -146,10 +151,31 @@ func TestTruncatedCompressedStateStillFails(t *testing.T) {
 	for k, v := range fake.objects {
 		fake.objects[k] = v[:len(v)-6]
 	}
-	var out map[string]interface{}
-	err := getJSON(home, key, false, &out)
-	t.Log(err)
-	if err == nil {
-		t.Fatalf("a truncated compressed state read as %v", out)
+	if _, err := home.Get(context.TODO(), key); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("reading a truncated compressed state: %v, want %v", err, io.ErrUnexpectedEOF)
+	}
+	out := filepath.Join(t.TempDir(), "state.json")
+	if err := PullState(home, "my-app", "dev", out); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatalf("pulling a truncated compressed state: %v", err)
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Fatalf("pulling a truncated compressed state wrote %s: %v", out, err)
+	}
+}
+
+// A compressed secrets file cut short is handed to the decryption, which
+// refuses it.
+func TestTruncatedCompressedSecretsFail(t *testing.T) {
+	fake := &fakeR2{objects: map[string][]byte{}}
+	home := newFakeCloudflareHome(t, fake, true)
+	if err := PutSecrets(home, "my-app", "dev", map[string]string{"Token": "abc"}); err != nil {
+		t.Fatal(err)
+	}
+	key := "secret/my-app/dev"
+	fake.objects[key] = fake.objects[key][:len(fake.objects[key])-6]
+	if secrets, err := GetSecrets(home, "my-app", "dev"); err == nil {
+		t.Fatalf("a truncated compressed secrets file read as %v", secrets)
+	} else {
+		t.Log(err)
 	}
 }

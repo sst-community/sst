@@ -28,25 +28,32 @@ func gzipDecode(r io.Reader) (io.Reader, error) {
 		return nil, err
 	}
 	if len(head) == 2 && head[0] == 0x1f && head[1] == 0x8b {
-		data, err := io.ReadAll(br)
-		if err != nil {
-			return nil, err
-		}
-		if decoded, err := gunzip(data); err == nil {
-			return bytes.NewReader(decoded), nil
-		}
-		// Not gzip after all: an encrypted secret whose random nonce happens
-		// to start with the same two bytes. Hand it back as it is.
-		return bytes.NewReader(data), nil
+		return gzip.NewReader(br)
 	}
 	return br, nil
 }
 
-func gunzip(data []byte) ([]byte, error) {
-	gr, err := gzip.NewReader(bytes.NewReader(data))
+// readObject reads an object a home stored, gunzipping it if it was
+// compressed. A secrets file is AES-GCM sealed behind a random nonce, so about
+// one in 65,536 starts with the gzip magic bytes without being gzip; it is
+// handed back as it is, for the decryption to check.
+func readObject(key Key, r io.Reader) ([]byte, error) {
+	if key.Kind != "secret" {
+		reader, err := gzipDecode(r)
+		if err != nil {
+			return nil, err
+		}
+		return io.ReadAll(reader)
+	}
+	raw, err := io.ReadAll(r)
 	if err != nil {
 		return nil, err
 	}
-	defer gr.Close()
-	return io.ReadAll(gr)
+	reader, err := gzipDecode(bytes.NewReader(raw))
+	if err == nil {
+		if data, err := io.ReadAll(reader); err == nil {
+			return data, nil
+		}
+	}
+	return raw, nil
 }
