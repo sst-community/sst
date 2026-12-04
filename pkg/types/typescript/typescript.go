@@ -36,7 +36,7 @@ var header = strings.Join([]string{
 	"/* tslint:disable */",
 	"/* eslint-disable */",
 	"/* deno-fmt-ignore-file */",
-	"/* biome-ignore-all lint: auto-generated */",
+	"/* biome-ignore-all format lint assist: auto-generated */",
 	"",
 	"",
 }, "\n")
