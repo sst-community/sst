@@ -1494,11 +1494,13 @@ export class Router extends Component implements Link.Linkable {
       output(args.invalidation).apply((invalidation) => {
         if (!invalidation) return;
         const config = invalidation === true ? {} : invalidation;
+        const paths = config.paths ?? ["/*"];
+        if (paths.length === 0) return;
         new DistributionInvalidation(
           `${name}Invalidation`,
           {
             distributionId: self.cdn.nodes.distribution.id,
-            paths: config.paths ?? ["/*"],
+            paths,
             wait: config.wait ?? false,
             version: config.token ?? crypto.randomUUID(),
           },

@@ -94,6 +94,12 @@ describe("Router invalidation", function () {
     expect(invalidations()).toHaveLength(0);
   });
 
+  it("creates no invalidation when paths is empty", async () => {
+    new Router("EmptyInv", { invalidation: { paths: [] } });
+    await settle();
+    expect(invalidations()).toHaveLength(0);
+  });
+
   it("invalidates /* without waiting when set to true", async () => {
     new Router("TrueInv", { invalidation: true });
     await settle();
