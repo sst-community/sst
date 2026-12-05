@@ -549,13 +549,14 @@ export class Map extends State implements Nextable, Failable {
   /**
    * @internal
    */
-  public getPermissions(opts?: ComponentResourceOptions) {
+  public getPermissions(opts?: ComponentResourceOptions, path: State[] = []) {
+    if (path.includes(this)) return [];
     this.check();
     return [
       ...this.processor.getPermissions(opts),
       ...this.getItemReaderPermissions(opts),
       ...this.getResultWriterPermissions(opts),
-      ...super.getPermissions(opts),
+      ...super.getPermissions(opts, path),
     ];
   }
 
