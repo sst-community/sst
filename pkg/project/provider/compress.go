@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"io"
+	"log/slog"
 )
 
 func gzipEncode(r io.Reader) (io.Reader, error) {
@@ -51,9 +52,13 @@ func readObject(key Key, r io.Reader) ([]byte, error) {
 	}
 	reader, err := gzipDecode(bytes.NewReader(raw))
 	if err == nil {
-		if data, err := io.ReadAll(reader); err == nil {
+		var data []byte
+		if data, err = io.ReadAll(reader); err == nil {
 			return data, nil
 		}
 	}
+	// Logged so a compressed file that is corrupt can be told apart from a
+	// sealed one that only starts like gzip, when the decryption refuses it.
+	slog.Info("secrets file starts like gzip but does not decompress, reading it as it is", "app", key.App, "stage", key.Stage, "err", err)
 	return raw, nil
 }

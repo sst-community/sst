@@ -83,7 +83,7 @@ func TestSecretsWhoseNonceLooksGzippedRead(t *testing.T) {
 
 // The AWS home hands back an object that starts with 1f 8b as it is, and
 // still gunzips one it compressed.
-func TestAwsHomeGetKeepsBytesThatOnlyLookGzipped(t *testing.T) {
+func TestAwsHomeGetKeepsSealedBytesAndDecompressesGzip(t *testing.T) {
 	compressed, err := gzipEncode(bytes.NewReader([]byte(`{"version":3}`)))
 	if err != nil {
 		t.Fatal(err)
