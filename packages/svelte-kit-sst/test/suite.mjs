@@ -97,7 +97,9 @@ before(async () => {
 	prerenderedDir = path.join(tmp, 'prerendered');
 	fs.cpSync(path.join(output, 'prerendered'), prerenderedDir, { recursive: true });
 	// sst.aws.SvelteKit copies server-assets the same way, when the folder exists.
-	fs.cpSync(path.join(output, 'server-assets'), path.join(tmp, 'server-assets'), { recursive: true });
+	if (fs.existsSync(path.join(output, 'server-assets'))) {
+		fs.cpSync(path.join(output, 'server-assets'), path.join(tmp, 'server-assets'), { recursive: true });
+	}
 	process.chdir(tmp);
 	process.env.FIXTURE_VALUE = 'from-lambda-env';
 	({ handler } = await import(bundled));
