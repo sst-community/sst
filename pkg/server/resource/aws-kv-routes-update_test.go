@@ -18,11 +18,23 @@ import (
 
 const testStore = "arn:aws:cloudfront::test:key-value-store/routes"
 
-// fakeKvStore answers the CloudFront KeyValueStore calls the routes resource
-// makes (DescribeKeyValueStore, GetKey, UpdateKeys) from an in-memory map
+// fakeKvStore answers the CloudFront KeyValueStore calls the routes and keys
+// resources make (DescribeKeyValueStore, GetKey, ListKeys, UpdateKeys) from
+// an in-memory map
 type fakeKvStore struct {
 	keys map[string]string
 	etag int
+	// fail answers every call for these store ARNs except ListKeys with an
+	// AWS error type and status, like a store that is missing or deleted.
+	// listFail does the same for ListKeys; a store with no entry there lists
+	// its keys as usual.
+	fail     map[string]fakeErr
+	listFail map[string]fakeErr
+}
+
+type fakeErr struct {
+	status int
+	kind   string
 }
 
 func (f *fakeKvStore) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -40,7 +52,31 @@ func (f *fakeKvStore) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	etag := http.Header{"Etag": []string{fmt.Sprint(f.etag)}}
 	path := req.URL.EscapedPath()
+	// every KeyValueStore call has the store ARN as its first path segment,
+	// escaped by the SDK (":" as %3A, "/" as %2F)
+	segment, rest, _ := strings.Cut(strings.TrimPrefix(path, "/key-value-stores/"), "/")
+	// ListKeys is GET /key-value-stores/<arn>/keys; GetKey is
+	// GET /key-value-stores/<arn>/keys/<key>, even for a key named "keys"
+	listKeys := req.Method == http.MethodGet && rest == "keys"
+	if arn, err := url.PathUnescape(segment); err == nil {
+		fail := f.fail
+		if listKeys {
+			fail = f.listFail
+		}
+		if e, ok := fail[arn]; ok {
+			h := http.Header{"X-Amzn-Errortype": []string{e.kind}}
+			return reply(e.status, h, `{"Message":"failed"}`)
+		}
+	}
 	switch {
+	case listKeys:
+		// ListKeys, one page
+		items := []map[string]string{}
+		for k, v := range f.keys {
+			items = append(items, map[string]string{"Key": k, "Value": v})
+		}
+		body, _ := json.Marshal(map[string]any{"Items": items})
+		return reply(http.StatusOK, nil, string(body))
 	case req.Method == http.MethodGet && strings.Contains(path, "/keys/"):
 		key, _ := url.PathUnescape(path[strings.LastIndex(path, "/")+1:])
 		value, ok := f.keys[key]
@@ -218,4 +254,62 @@ func TestKvRoutesDelete(t *testing.T) {
 			require.Equal(t, tc.want, f.routes(t, "ns:routes"))
 		})
 	}
+}
+
+const goneStore = "arn:aws:cloudfront::test:key-value-store/gone"
+
+// TestKvRoutesDeleteStoreGone pins Delete when the store itself is gone, as
+// when the stage that owns a shared Router was removed first. A missing store
+// answers ResourceNotFoundException. A store deleted recently answers
+// ConflictException to DescribeKeyValueStore for a while, and
+// ResourceNotFoundException to ListKeys, so Delete asks ListKeys for that one.
+// Any other error, or a store that ListKeys still finds, still fails.
+func TestKvRoutesDeleteStoreGone(t *testing.T) {
+	notFound := fakeErr{http.StatusNotFound, "ResourceNotFoundException"}
+	conflict := fakeErr{http.StatusConflict, "ConflictException"}
+	denied := fakeErr{http.StatusForbidden, "AccessDeniedException"}
+	cases := []struct {
+		name     string
+		fail     fakeErr
+		listFail *fakeErr // nil: ListKeys finds the store
+		wantErr  string
+	}{
+		{"missing store", notFound, &notFound, ""},
+		{"deleted store", conflict, &notFound, ""},
+		{"conflict on a store that is still there", conflict, nil, "ConflictException"},
+		{"conflict and ListKeys fails", conflict, &denied, "ConflictException"},
+		{"other error", denied, nil, "AccessDeniedException"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			r, f := newFakeKvRoutes(t, []string{"/a"})
+			f.fail = map[string]fakeErr{goneStore: tc.fail}
+			if tc.listFail != nil {
+				f.listFail = map[string]fakeErr{goneStore: *tc.listFail}
+			}
+			var out int
+			err := r.Delete(&DeleteInput[KvRoutesUpdateOutputs]{ID: goneStore + ":ns:routes", Outs: KvRoutesUpdateOutputs{Store: goneStore, Namespace: "ns", Key: "routes", Entry: "/a"}}, &out)
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+			// the other store is never touched
+			require.Equal(t, []string{"/a"}, f.routes(t, "ns:routes"))
+		})
+	}
+}
+
+// TestKvRoutesUpdateFromGoneStore pins Update when the route moves to a new
+// store and the old store is gone: the entry lands in the new store.
+func TestKvRoutesUpdateFromGoneStore(t *testing.T) {
+	r, f := newFakeKvRoutes(t, nil)
+	f.fail = map[string]fakeErr{goneStore: {http.StatusConflict, "ConflictException"}}
+	f.listFail = map[string]fakeErr{goneStore: {http.StatusNotFound, "ResourceNotFoundException"}}
+	olds := KvRoutesUpdateOutputs{Store: goneStore, Namespace: "ns", Key: "routes", Entry: "/a"}
+	news := KvRoutesUpdateInputs{Store: testStore, Namespace: "ns", Key: "routes", Entry: "/a"}
+	var out UpdateResult[KvRoutesUpdateOutputs]
+	require.NoError(t, r.Update(&UpdateInput[KvRoutesUpdateInputs, KvRoutesUpdateOutputs]{ID: goneStore + ":ns:routes", News: news, Olds: olds}, &out))
+	require.Equal(t, []string{"/a"}, f.routes(t, "ns:routes"))
+	require.Equal(t, testStore, out.Outs.Store)
 }
