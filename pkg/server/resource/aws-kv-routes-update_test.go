@@ -18,18 +18,18 @@ import (
 
 const testStore = "arn:aws:cloudfront::test:key-value-store/routes"
 
-// fakeKvStore answers the CloudFront KeyValueStore calls the routes resource
-// makes (DescribeKeyValueStore, GetKey, UpdateKeys) from an in-memory map
+// fakeKvStore answers the CloudFront KeyValueStore calls the routes and keys
+// resources make (DescribeKeyValueStore, GetKey, ListKeys, UpdateKeys) from
+// an in-memory map
 type fakeKvStore struct {
 	keys map[string]string
 	etag int
-	// fail answers DescribeKeyValueStore for these store ARNs with an AWS
-	// error type and status, like a store that is missing or deleted
-	fail map[string]fakeErr
-	// listed are the store ARNs ListKeyValueStores returns. listErr makes
-	// that call fail instead.
-	listed  []string
-	listErr bool
+	// fail answers every call for these store ARNs except ListKeys with an
+	// AWS error type and status, like a store that is missing or deleted.
+	// listFail does the same for ListKeys; a store with no entry there lists
+	// its keys as usual.
+	fail     map[string]fakeErr
+	listFail map[string]fakeErr
 }
 
 type fakeErr struct {
@@ -52,31 +52,29 @@ func (f *fakeKvStore) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	etag := http.Header{"Etag": []string{fmt.Sprint(f.etag)}}
 	path := req.URL.EscapedPath()
-	if req.Method == http.MethodGet && path == "/2020-05-31/key-value-store" {
-		// CloudFront ListKeyValueStores. The KeyValueStore calls above all
-		// start with /key-value-stores/.
-		if f.listErr {
-			h := http.Header{}
-			h.Set("Content-Type", "text/xml")
-			return &http.Response{StatusCode: http.StatusForbidden, Header: h, Request: req,
-				Body: io.NopCloser(strings.NewReader(`<ErrorResponse><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>denied</Message></Error></ErrorResponse>`))}, nil
+	// every KeyValueStore call has the store ARN as its first path segment,
+	// escaped by the SDK (":" as %3A, "/" as %2F)
+	segment, _, _ := strings.Cut(strings.TrimPrefix(path, "/key-value-stores/"), "/")
+	listKeys := req.Method == http.MethodGet && strings.HasSuffix(path, "/keys")
+	if arn, err := url.PathUnescape(segment); err == nil {
+		fail := f.fail
+		if listKeys {
+			fail = f.listFail
 		}
-		items := ""
-		for _, arn := range f.listed {
-			items += "<KeyValueStore><Name>s</Name><Id>i</Id><Comment></Comment><ARN>" + arn + "</ARN><Status>READY</Status><LastModifiedTime>2024-01-01T00:00:00Z</LastModifiedTime></KeyValueStore>"
-		}
-		h := http.Header{}
-		h.Set("Content-Type", "text/xml")
-		body := fmt.Sprintf(`<KeyValueStoreList><MaxItems>100</MaxItems><Quantity>%d</Quantity><Items>%s</Items></KeyValueStoreList>`, len(f.listed), items)
-		return &http.Response{StatusCode: http.StatusOK, Header: h, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
-	}
-	for arn, e := range f.fail {
-		if strings.Contains(path, url.QueryEscape(arn)) {
+		if e, ok := fail[arn]; ok {
 			h := http.Header{"X-Amzn-Errortype": []string{e.kind}}
 			return reply(e.status, h, `{"Message":"failed"}`)
 		}
 	}
 	switch {
+	case listKeys:
+		// ListKeys, one page
+		items := []map[string]string{}
+		for k, v := range f.keys {
+			items = append(items, map[string]string{"Key": k, "Value": v})
+		}
+		body, _ := json.Marshal(map[string]any{"Items": items})
+		return reply(http.StatusOK, nil, string(body))
 	case req.Method == http.MethodGet && strings.Contains(path, "/keys/"):
 		key, _ := url.PathUnescape(path[strings.LastIndex(path, "/")+1:])
 		value, ok := f.keys[key]
@@ -260,33 +258,33 @@ const goneStore = "arn:aws:cloudfront::test:key-value-store/gone"
 
 // TestKvRoutesDeleteStoreGone pins Delete when the store itself is gone, as
 // when the stage that owns a shared Router was removed first. A missing store
-// answers ResourceNotFoundException; a store deleted recently answers
-// ConflictException for a while, so Delete checks the store list for that one.
-// Any other error, or a store that is still listed, still fails.
+// answers ResourceNotFoundException. A store deleted recently answers
+// ConflictException to DescribeKeyValueStore for a while, and
+// ResourceNotFoundException to ListKeys, so Delete asks ListKeys for that one.
+// Any other error, or a store that ListKeys still finds, still fails.
 func TestKvRoutesDeleteStoreGone(t *testing.T) {
 	notFound := fakeErr{http.StatusNotFound, "ResourceNotFoundException"}
 	conflict := fakeErr{http.StatusConflict, "ConflictException"}
 	denied := fakeErr{http.StatusForbidden, "AccessDeniedException"}
 	cases := []struct {
-		name    string
-		fail    fakeErr
-		listed  []string
-		listErr bool
-		wantErr string
+		name     string
+		fail     fakeErr
+		listFail *fakeErr // nil: ListKeys finds the store
+		wantErr  string
 	}{
-		{"missing store", notFound, nil, false, ""},
-		{"deleted store", conflict, nil, false, ""},
-		{"deleted store, other stores listed", conflict, []string{testStore}, false, ""},
-		{"conflict on a store that is still listed", conflict, []string{goneStore}, false, "ConflictException"},
-		{"conflict and the list fails", conflict, nil, true, "ConflictException"},
-		{"other error", denied, nil, false, "AccessDeniedException"},
+		{"missing store", notFound, &notFound, ""},
+		{"deleted store", conflict, &notFound, ""},
+		{"conflict on a store that is still there", conflict, nil, "ConflictException"},
+		{"conflict and ListKeys fails", conflict, &denied, "ConflictException"},
+		{"other error", denied, nil, "AccessDeniedException"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			r, f := newFakeKvRoutes(t, []string{"/a"})
 			f.fail = map[string]fakeErr{goneStore: tc.fail}
-			f.listed = tc.listed
-			f.listErr = tc.listErr
+			if tc.listFail != nil {
+				f.listFail = map[string]fakeErr{goneStore: *tc.listFail}
+			}
 			var out int
 			err := r.Delete(&DeleteInput[KvRoutesUpdateOutputs]{ID: goneStore + ":ns:routes", Outs: KvRoutesUpdateOutputs{Store: goneStore, Namespace: "ns", Key: "routes", Entry: "/a"}}, &out)
 			if tc.wantErr == "" {
@@ -305,6 +303,7 @@ func TestKvRoutesDeleteStoreGone(t *testing.T) {
 func TestKvRoutesUpdateFromGoneStore(t *testing.T) {
 	r, f := newFakeKvRoutes(t, nil)
 	f.fail = map[string]fakeErr{goneStore: {http.StatusConflict, "ConflictException"}}
+	f.listFail = map[string]fakeErr{goneStore: {http.StatusNotFound, "ResourceNotFoundException"}}
 	olds := KvRoutesUpdateOutputs{Store: goneStore, Namespace: "ns", Key: "routes", Entry: "/a"}
 	news := KvRoutesUpdateInputs{Store: testStore, Namespace: "ns", Key: "routes", Entry: "/a"}
 	var out UpdateResult[KvRoutesUpdateOutputs]
