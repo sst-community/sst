@@ -90,13 +90,20 @@ func TestAwsHomeGetKeepsSealedBytesAndDecompressesGzip(t *testing.T) {
 	}
 	compressedBytes, _ := io.ReadAll(compressed)
 	sealed := append(append([]byte{}, gzipMagicNonces[0]...), 0x9a, 0x41, 0x07, 0xc3, 0x58, 0x6e)
+	// what an AWS home with state.compress writes for a secrets file
+	compressedSealed, err := gzipEncode(bytes.NewReader(sealed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	compressedSealedBytes, _ := io.ReadAll(compressedSealed)
 	objects := map[string]struct {
 		body     []byte
 		encoding string
 		want     []byte
 	}{
-		"/secret/my-app/dev.json": {sealed, "", sealed},
-		"/app/my-app/dev.json":    {compressedBytes, "gzip", []byte(`{"version":3}`)},
+		"/secret/my-app/dev.json":  {sealed, "", sealed},
+		"/secret/my-app/prod.json": {compressedSealedBytes, "gzip", sealed},
+		"/app/my-app/dev.json":     {compressedBytes, "gzip", []byte(`{"version":3}`)},
 	}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		object, ok := objects[r.URL.Path]
@@ -126,8 +133,9 @@ func TestAwsHomeGetKeepsSealedBytesAndDecompressesGzip(t *testing.T) {
 		bootstrapCache: map[string]*AwsBootstrapData{"us-east-1": {State: "sst-state"}},
 	}, false)
 	for path, key := range map[string]Key{
-		"/secret/my-app/dev.json": {Kind: "secret", App: "my-app", Stage: "dev"},
-		"/app/my-app/dev.json":    {Kind: "app", App: "my-app", Stage: "dev"},
+		"/secret/my-app/dev.json":  {Kind: "secret", App: "my-app", Stage: "dev"},
+		"/secret/my-app/prod.json": {Kind: "secret", App: "my-app", Stage: "prod"},
+		"/app/my-app/dev.json":     {Kind: "app", App: "my-app", Stage: "dev"},
 	} {
 		got, err := home.Get(context.TODO(), key)
 		if err != nil {
