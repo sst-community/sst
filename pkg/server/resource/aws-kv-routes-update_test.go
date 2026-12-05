@@ -54,8 +54,10 @@ func (f *fakeKvStore) RoundTrip(req *http.Request) (*http.Response, error) {
 	path := req.URL.EscapedPath()
 	// every KeyValueStore call has the store ARN as its first path segment,
 	// escaped by the SDK (":" as %3A, "/" as %2F)
-	segment, _, _ := strings.Cut(strings.TrimPrefix(path, "/key-value-stores/"), "/")
-	listKeys := req.Method == http.MethodGet && strings.HasSuffix(path, "/keys")
+	segment, rest, _ := strings.Cut(strings.TrimPrefix(path, "/key-value-stores/"), "/")
+	// ListKeys is GET /key-value-stores/<arn>/keys; GetKey is
+	// GET /key-value-stores/<arn>/keys/<key>, even for a key named "keys"
+	listKeys := req.Method == http.MethodGet && rest == "keys"
 	if arn, err := url.PathUnescape(segment); err == nil {
 		fail := f.fail
 		if listKeys {
