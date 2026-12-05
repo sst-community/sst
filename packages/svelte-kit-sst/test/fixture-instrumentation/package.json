@@ -1,0 +1,22 @@
+{
+	"name": "svelte-kit-sst-instrumentation-fixture",
+	"private": true,
+	"version": "0.0.1",
+	"type": "module",
+	"scripts": {
+		"build": "vite build"
+	},
+	"devDependencies": {
+		"@opentelemetry/api": "1.10.0",
+		"@opentelemetry/instrumentation": "0.302.0",
+		"@opentelemetry/instrumentation-http": "0.302.0",
+		"@opentelemetry/instrumentation-undici": "0.36.1",
+		"@opentelemetry/context-async-hooks": "3.1.2",
+		"@opentelemetry/sdk-trace": "3.1.2",
+		"@sveltejs/kit": "3.5.0",
+		"@sveltejs/vite-plugin-svelte": "7.3.1",
+		"svelte": "5.57.1",
+		"typescript": "6.0.3",
+		"vite": "8.3.2"
+	}
+}

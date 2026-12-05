@@ -91,7 +91,41 @@ Only trust it when requests reach the function through CloudFront. The server fu
 
 If another CDN sits in front of CloudFront, such as Cloudflare or Fastly, the address is that CDN's, as it was CloudFront's before. Read the header that CDN sets instead, such as `CF-Connecting-IP`, from `event.request.headers` in your route.
 
+## Instrumentation
+
+`src/instrumentation.server.ts` runs before any of the app's code, so it can set up [OpenTelemetry](https://opentelemetry.io/) before SvelteKit and your routes load. SvelteKit 3 builds the file whenever it exists. SvelteKit 2 (2.31 or later) builds it behind `kit.experimental.instrumentation.server`.
+
+To get SvelteKit's own spans (`sveltekit.handle.root`, `sveltekit.load`, form actions and remote functions), turn on tracing and install `@opentelemetry/api`. In SvelteKit 3 that's `tracing: { server: true }` in the `sveltekit()` plugin; in SvelteKit 2 it's `kit.experimental.tracing.server`.
+
+```js
+sveltekit({
+  adapter: adapter(),
+  tracing: { server: true },
+});
+```
+
+```ts title="src/instrumentation.server.ts"
+import { startNodeSdk } from "@opentelemetry/sdk-node";
+import { ConsoleSpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
+import { UndiciInstrumentation } from "@opentelemetry/instrumentation-undici";
+
+startNodeSdk({
+  resourceAttributes: { "service.name": "my-app" },
+  spanProcessors: [new SimpleSpanProcessor({ exporter: new ConsoleSpanExporter() })],
+  instrumentations: [new UndiciInstrumentation()],
+});
+```
+
+The adapter makes both handlers (`index.js` and `stream.js`) import the instrumentation first and the app after it, with SvelteKit's `builder.instrument`. The handler names stay the same, so `sst.aws.SvelteKit` needs no change. In SvelteKit 3, `$app/env/private` is already set when the instrumentation runs. In SvelteKit 2, `$env/dynamic/private` is not set yet at that point; read `process.env` instead.
+
+`sst` bundles the function into one file, and that sets some limits:
+
+- Spans you create with `@opentelemetry/api`, and SvelteKit's spans, work. The bundle has one copy of `@opentelemetry/api`, shared by the instrumentation and the app.
+- `fetch` is traced with `@opentelemetry/instrumentation-undici`, because undici reports requests through `diagnostics_channel` instead of being patched.
+- Instrumentations that patch a module when it's loaded, such as `@opentelemetry/instrumentation-pg`, can't patch npm packages, because the packages are inside the bundle. Keeping a package out of the bundle with `nodejs.install` doesn't help: esbuild moves its `import` to the top of the bundle, so it loads before the instrumentation runs.
+- The same goes for built-in modules the app loads with `import`, such as `node:http`, even with `import-in-the-middle`. In testing, `@opentelemetry/instrumentation-http` recorded a span for a request made through `require("node:http")`, and none for one made through `import http from "node:http"`.
+- Exporting spans over the network (OTLP) hasn't been tested. Lambda freezes the function after it responds, so spans an exporter sends in the background can be delayed until the next request, or lost.
+
 ## Limitations
 
 - `read` from `$app/server` isn't supported. The function only contains the server code and prerendered pages, and client assets are served from S3. A route that uses `read` fails the build with an error that says so.
-- Server instrumentation (`instrumentation.server.js`) isn't supported yet.
