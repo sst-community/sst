@@ -261,6 +261,26 @@ describe("StaticSite", function () {
     }
   });
 
+  it("writes Vite types that Biome skips for format, lint and assist", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sst-static-site-vite-"));
+    fs.writeFileSync(path.join(dir, "index.html"), "<h1>index</h1>");
+    new StaticSite("ViteSite", {
+      path: dir,
+      vite: { types: "src/sst-env.d.ts" },
+      environment: { VITE_API_URL: "https://example.com" },
+    });
+    await settle();
+
+    const content = fs.readFileSync(
+      path.join(dir, "src", "sst-env.d.ts"),
+      "utf8",
+    );
+    expect(content).toContain(
+      "/* biome-ignore-all format lint assist: auto-generated */\n",
+    );
+    expect(content).toContain("readonly VITE_API_URL: string");
+  });
+
   describe("with edgeRouting: false", () => {
     it("throws with a router", () => {
       expect(
