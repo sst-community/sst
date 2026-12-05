@@ -378,23 +378,20 @@ export namespace task {
     ) {
       const data = (body && typeof body === "object" ? body : {}) as {
         __type?: string;
-        message?: string;
-        Message?: string;
         failures?: Failure[];
       };
-      const failures = Array.isArray(data.failures) ? data.failures : undefined;
-      const reason = failures?.[0]?.reason ?? data.message ?? data.Message;
-      super(reason ? `${message}: ${reason}` : message);
+      super(message);
       this.status = response.status;
       this.errorType = data.__type?.split("#").pop();
-      this.failures = failures;
+      this.failures = Array.isArray(data.failures) ? data.failures : undefined;
       this.body = body;
     }
   }
 
+  // Reads a copy, so `error.response` can still be read by the caller.
   async function readBody(res: Response) {
     try {
-      return await res.json();
+      return await res.clone().json();
     } catch {
       return undefined;
     }

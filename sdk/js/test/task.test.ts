@@ -48,9 +48,7 @@ describe("task client errors", () => {
 
     const err = await task.run(resource).catch((e) => e);
     expect(err).toBeInstanceOf(task.RunError);
-    expect(err.message).toBe(
-      "Failed to run task: Capacity is unavailable at this time",
-    );
+    expect(err.message).toBe("Failed to run task");
     expect(err.status).toBe(200);
     expect(err.failures).toEqual([
       { arn: "arn:x", reason: "Capacity is unavailable at this time" },
@@ -66,7 +64,7 @@ describe("task client errors", () => {
     );
 
     const err = await task.run(resource).catch((e) => e);
-    expect(err.message).toBe("Failed to run task: Rate exceeded");
+    expect(err.message).toBe("Failed to run task");
     expect(err.status).toBe(400);
     expect(err.errorType).toBe("ThrottlingException");
     expect(err.body).toEqual({
@@ -96,11 +94,27 @@ describe("task client errors", () => {
     );
     const described = await task.describe(resource, "arn:t").catch((e) => e);
     expect(described).toBeInstanceOf(task.DescribeError);
-    expect(described.message).toBe("Failed to describe task: MISSING");
+    expect(described.message).toBe("Failed to describe task");
+    expect(described.failures).toEqual([{ arn: "arn:t", reason: "MISSING" }]);
 
     respondWith(() => jsonResponse({ message: "Task not found" }, 400));
     const stopped = await task.stop(resource, "arn:t").catch((e) => e);
     expect(stopped).toBeInstanceOf(task.StopError);
-    expect(stopped.message).toBe("Failed to stop task: Task not found");
+    expect(stopped.message).toBe("Failed to stop task");
+    expect(stopped.status).toBe(400);
+    expect(stopped.body).toEqual({ message: "Task not found" });
+  });
+
+  it("leaves the response body readable on an HTTP error", async () => {
+    respondWith(() =>
+      jsonResponse({ __type: "AccessDeniedException", message: "No" }, 400),
+    );
+
+    const err = await task.run(resource).catch((e) => e);
+    expect(err.errorType).toBe("AccessDeniedException");
+    expect(await err.response.json()).toEqual({
+      __type: "AccessDeniedException",
+      message: "No",
+    });
   });
 });
