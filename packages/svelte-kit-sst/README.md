@@ -91,7 +91,22 @@ Only trust it when requests reach the function through CloudFront. The server fu
 
 If another CDN sits in front of CloudFront, such as Cloudflare or Fastly, the address is that CDN's, as it was CloudFront's before. Read the header that CDN sets instead, such as `CF-Connecting-IP`, from `event.request.headers` in your route.
 
+## Reading files with `read`
+
+`read` from `$app/server` opens a file that server code imports, such as a text file or an image.
+
+```ts
+// src/routes/data/+server.ts
+import { read } from "$app/server";
+import data from "./data.txt?url";
+
+export const GET = () => read(data);
+```
+
+The adapter asks SvelteKit which files `read` can open (`builder.findServerAssets`), copies them into `.svelte-kit/svelte-kit-sst/server-assets`, and `sst.aws.SvelteKit` puts that folder in the server function. These are the files imported by `+server`, `+page.server`, `+page`, `+layout.server`, `+layout` and hooks files, and they add to the function's size. Files under Vite's inline limit (4 KB by default) become `data:` URLs and aren't copied. SvelteKit 3.2.0 and later also count files imported through dynamic imports, remote functions and param matchers; SvelteKit 2 and earlier 3.x versions don't, and `read` reports "Asset does not exist" for those.
+
+This works with SvelteKit 2 and 3. It needs a version of the `sst` CLI that copies the folder. With an older CLI the build passes, but the files aren't in the function: a route that calls `read` fails with an `ENOENT` error for the file, and CloudFront returns a 502.
+
 ## Limitations
 
-- `read` from `$app/server` isn't supported. The function only contains the server code and prerendered pages, and client assets are served from S3. A route that uses `read` fails the build with an error that says so.
 - Server instrumentation (`instrumentation.server.js`) isn't supported yet.
