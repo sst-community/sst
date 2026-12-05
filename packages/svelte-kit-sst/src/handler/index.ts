@@ -16,9 +16,13 @@ import {
   convertTo,
 } from "./event-mapper.js";
 import { debug } from "./logger.js";
+import { read } from "./read.js";
 import { isBinaryContentType } from "./binary.js";
 
-await server.init({ env: process.env as Record<string, string | undefined> });
+await server.init({
+  env: process.env as Record<string, string | undefined>,
+  read,
+});
 
 export async function handler(
   event: APIGatewayProxyEventV2 | CloudFrontRequestEvent | APIGatewayProxyEvent
