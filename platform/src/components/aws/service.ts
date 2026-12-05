@@ -1,6 +1,7 @@
 import {
   ComponentResourceOptions,
   Output,
+  Resource,
   all,
   interpolate,
   output,
@@ -1831,6 +1832,10 @@ export class Service extends Component implements Link.Linkable {
     let effectiveLbArn: Output<string> | undefined;
     let effectiveDomain: Output<string | undefined>;
     let effectiveDnsName: Output<string> | undefined;
+    // Listeners and listener rules that attach the target groups to the load
+    //   balancer. ECS rejects a target group that is not attached yet, so the
+    //   service waits for them.
+    let listenerResources: Input<Resource[]> | undefined;
     const { cert, arn: certificateArn } = createSsl();
     if (albAttachment) {
       all([albAttachment.instance._vpc, vpc.id]).apply(
@@ -1845,7 +1850,7 @@ export class Service extends Component implements Link.Linkable {
       const { targets: albTargets, entries: albEntries } = createAlbTargetsAndEntries(albAttachment);
       targetGroups = output(albTargets);
       targetEntries = albEntries;
-      createAlbListenerRules(albAttachment, albTargets);
+      listenerResources = createAlbListenerRules(albAttachment, albTargets);
       effectiveLbArn = albAttachment.instance.arn;
       effectiveDomain = output(undefined);
       effectiveDnsName = albAttachment.instance.dnsName;
@@ -1853,7 +1858,7 @@ export class Service extends Component implements Link.Linkable {
       loadBalancer = createLoadBalancer();
       targetGroups = createTargets();
       targetEntries = computeTargetEntries();
-      createListeners();
+      listenerResources = createListeners();
       createDnsRecords();
       if (loadBalancer) {
         effectiveLbArn = loadBalancer.arn;
@@ -2262,7 +2267,7 @@ export class Service extends Component implements Link.Linkable {
           });
 
           // Create listeners
-          return Object.entries(listenersById).map(([listenerId, rules]) => {
+          return Object.entries(listenersById).flatMap(([listenerId, rules]) => {
             const listenProtocol = rules[0].listenProtocol.toUpperCase();
             const listenPort = rules[0].listenPort;
             const defaultRule = rules.find((r) => !r.listenConditions);
@@ -2323,7 +2328,7 @@ export class Service extends Component implements Link.Linkable {
               ),
             );
 
-            customRules.forEach(
+            const listenerRules = customRules.map(
               (r) =>
                 new lb.ListenerRule(
                   `${name}Listener${listenerId}Rule${hashStringToPrettyString(
@@ -2352,7 +2357,7 @@ export class Service extends Component implements Link.Linkable {
                 ),
             );
 
-            return listener;
+            return [listener, ...listenerRules];
           });
         },
       );
@@ -2484,7 +2489,12 @@ export class Service extends Component implements Link.Linkable {
                 },
                 waitForSteadyState: wait,
               },
-              { parent: self },
+              {
+                parent: self,
+                // Wait for the listeners and rules, so the target groups are
+                //   attached to the load balancer when the service is created.
+                dependsOn: listenerResources,
+              },
             ),
           ),
       );
@@ -2749,6 +2759,7 @@ export class Service extends Component implements Link.Linkable {
     ) {
       const rules = attachment.rules;
       const prioritiesByListener = new Map<string, Set<number>>();
+      const listenerRules: lb.ListenerRule[] = [];
 
       for (const rule of rules) {
         if (rule.priority < 1 || rule.priority > 50000) {
@@ -2797,7 +2808,7 @@ export class Service extends Component implements Link.Linkable {
         const listenerResource =
           attachment.instance.getListener(listenerProtocol, listenerPort);
 
-        new lb.ListenerRule(
+        const listenerRule = new lb.ListenerRule(
           ...transform(
             args.transform?.listenerRule,
             `${name}AlbRule${listenerProtocol.toUpperCase()}${listenerPort}P${rule.priority}`,
@@ -2828,7 +2839,9 @@ export class Service extends Component implements Link.Linkable {
             { parent: self },
           ),
         );
+        listenerRules.push(listenerRule);
       }
+      return listenerRules;
     }
 
     function registerReceiver() {
