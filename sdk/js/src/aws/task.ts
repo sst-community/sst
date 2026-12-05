@@ -348,8 +348,17 @@ export namespace task {
    * The failure entries ECS returns when it cannot place or find a task.
    */
   export interface Failure {
+    /**
+     * The ARN of the resource that failed, for example the task.
+     */
     arn?: string;
+    /**
+     * Why it failed, for example `MISSING` or `Capacity is unavailable at this time`.
+     */
     reason?: string;
+    /**
+     * More details about the failure, if ECS gave any.
+     */
     detail?: string;
   }
 
