@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/service/cloudfront"
 	"github.com/aws/aws-sdk-go-v2/service/cloudfrontkeyvaluestore"
 	"github.com/aws/aws-sdk-go-v2/service/cloudfrontkeyvaluestore/types"
 )
@@ -194,6 +195,10 @@ func (r *KvRoutesUpdate) Delete(input *DeleteInput[KvRoutesUpdateOutputs], outpu
 	// get etag
 	etag, err := r.getEtag(client, input.Outs.Store)
 	if err != nil {
+		if r.storeGone(cfg, input.Outs.Store, err) {
+			// the store was deleted, and its routes with it
+			return nil
+		}
 		return err
 	}
 
@@ -236,6 +241,35 @@ func (r *KvRoutesUpdate) Delete(input *DeleteInput[KvRoutesUpdateOutputs], outpu
 	}
 
 	return nil
+}
+
+// storeGone reports whether err, from DescribeKeyValueStore, means the store
+// no longer exists. A store that never existed answers
+// ResourceNotFoundException. A store deleted recently answers
+// ConflictException ("Key-Value-Store was not in expected state"), so for that
+// one the store counts as gone only when CloudFront no longer lists it.
+func (r *KvRoutesUpdate) storeGone(cfg aws.Config, storeARN string, err error) bool {
+	var notFound *types.ResourceNotFoundException
+	if errors.As(err, &notFound) {
+		return true
+	}
+	var conflict *types.ConflictException
+	if !errors.As(err, &conflict) {
+		return false
+	}
+	pages := cloudfront.NewListKeyValueStoresPaginator(cloudfront.NewFromConfig(cfg), &cloudfront.ListKeyValueStoresInput{})
+	for pages.HasMorePages() {
+		page, err := pages.NextPage(r.context)
+		if err != nil || page.KeyValueStoreList == nil {
+			return false
+		}
+		for _, store := range page.KeyValueStoreList.Items {
+			if aws.ToString(store.ARN) == storeARN {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (r *KvRoutesUpdate) getEtag(client *cloudfrontkeyvaluestore.Client, storeARN string) (string, error) {
