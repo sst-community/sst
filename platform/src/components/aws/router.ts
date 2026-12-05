@@ -2306,56 +2306,60 @@ async function handler(event) {
       }
 
       function createDistribution() {
-        return new Cdn(
-          ...transform(
-            args.transform?.cdn,
-            `${name}Cdn`,
-            {
-              comment: `${name} app`,
-              domain: args.domain,
-              origins: [
-                {
-                  originId: "default",
-                  domainName: "placeholder.sst.dev",
-                  customOriginConfig: {
-                    httpPort: 80,
-                    httpsPort: 443,
-                    originProtocolPolicy: "http-only",
-                    originReadTimeout: 20,
-                    originSslProtocols: ["TLSv1.2"],
-                  },
+        // `Router.get` reads these tags from the distribution.
+        const refTags = {
+          "sst:ref:kv": kvStoreArn,
+          "sst:ref:kv-namespace": kvNamespace,
+          "sst:ref:version": _refVersion.toString(),
+          "sst:ref:protection": protection.apply((p) => p.mode),
+        };
+        const [cdnName, cdnArgs, cdnOpts] = transform(
+          args.transform?.cdn,
+          `${name}Cdn`,
+          {
+            comment: `${name} app`,
+            domain: args.domain,
+            origins: [
+              {
+                originId: "default",
+                domainName: "placeholder.sst.dev",
+                customOriginConfig: {
+                  httpPort: 80,
+                  httpsPort: 443,
+                  originProtocolPolicy: "http-only",
+                  originReadTimeout: 20,
+                  originSslProtocols: ["TLSv1.2"],
                 },
+              },
+            ],
+            defaultCacheBehavior: {
+              targetOriginId: "default",
+              viewerProtocolPolicy: "redirect-to-https",
+              allowedMethods: [
+                "DELETE",
+                "GET",
+                "HEAD",
+                "OPTIONS",
+                "PATCH",
+                "POST",
+                "PUT",
               ],
-              defaultCacheBehavior: {
-                targetOriginId: "default",
-                viewerProtocolPolicy: "redirect-to-https",
-                allowedMethods: [
-                  "DELETE",
-                  "GET",
-                  "HEAD",
-                  "OPTIONS",
-                  "PATCH",
-                  "POST",
-                  "PUT",
-                ],
-                cachedMethods: ["GET", "HEAD"],
-                compress: true,
-                cachePolicyId,
-                // CloudFront's Managed-AllViewerExceptHostHeader policy
-                originRequestPolicyId: "b689b0a8-53d0-40ab-baf2-68738e2966ac",
-                functionAssociations: all([
-                  requestFunction,
-                  responseFunction,
-                ]).apply(([reqFn, resFn]) => [
-                  { eventType: "viewer-request", functionArn: reqFn.arn },
-                  ...(resFn
-                    ? [{ eventType: "viewer-response", functionArn: resFn.arn }]
-                    : []),
-                ]),
-                lambdaFunctionAssociations: all([
-                  protection,
-                  edgeFunction,
-                ]).apply(([protectionConfig, autoEdgeFunction]) => {
+              cachedMethods: ["GET", "HEAD"],
+              compress: true,
+              cachePolicyId,
+              // CloudFront's Managed-AllViewerExceptHostHeader policy
+              originRequestPolicyId: "b689b0a8-53d0-40ab-baf2-68738e2966ac",
+              functionAssociations: all([
+                requestFunction,
+                responseFunction,
+              ]).apply(([reqFn, resFn]) => [
+                { eventType: "viewer-request", functionArn: reqFn.arn },
+                ...(resFn
+                  ? [{ eventType: "viewer-response", functionArn: resFn.arn }]
+                  : []),
+              ]),
+              lambdaFunctionAssociations: all([protection, edgeFunction]).apply(
+                ([protectionConfig, autoEdgeFunction]) => {
                   if (protectionConfig.mode !== "oac-with-edge-signing") {
                     return [];
                   }
@@ -2381,18 +2385,26 @@ async function handler(event) {
                   }
 
                   return [];
-                }),
-              },
-              tags: {
-                "sst:ref:kv": kvStoreArn,
-                "sst:ref:kv-namespace": kvNamespace,
-                "sst:ref:version": _refVersion.toString(),
-                "sst:ref:protection": protection.apply((p) => p.mode),
-              },
-              webAclArn: wafArn,
+                },
+              ),
             },
-            { parent: self },
-          ),
+            tags: refTags,
+            webAclArn: wafArn,
+          },
+          { parent: self },
+        );
+        // A `transform.cdn` with its own `tags` replaces the tags above, so
+        // merge them back in.
+        return new Cdn(
+          cdnName,
+          {
+            ...cdnArgs,
+            tags: all([cdnArgs.tags, refTags]).apply(([tags, ref]) => ({
+              ...tags,
+              ...ref,
+            })),
+          },
+          cdnOpts,
         );
       }
     }
