@@ -52,8 +52,9 @@ func (f *fakeKvStore) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	etag := http.Header{"Etag": []string{fmt.Sprint(f.etag)}}
 	path := req.URL.EscapedPath()
-	if strings.HasPrefix(path, "/2020-05-31/key-value-store") {
-		// CloudFront ListKeyValueStores
+	if req.Method == http.MethodGet && path == "/2020-05-31/key-value-store" {
+		// CloudFront ListKeyValueStores. The KeyValueStore calls above all
+		// start with /key-value-stores/.
 		if f.listErr {
 			h := http.Header{}
 			h.Set("Content-Type", "text/xml")
