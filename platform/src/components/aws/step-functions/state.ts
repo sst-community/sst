@@ -262,7 +262,8 @@ export abstract class State {
 
   /**
    * Point every state in `ends` to the given `state`, and link `state` back to this
-   * state as its previous state, as `next` does. The chain continues from this
+   * state as its previous state, as `next` does, unless `state` already comes
+   * before this state (a loop). The chain continues from this
    * state, so both `getRoot()` and `getHead()` walk up to it. `addChoiceBranch` is
    * not enough here: `getHead()` doesn't follow it, so a `Parallel` branch or a
    * `Map` processor would start at `state` instead of this state.
