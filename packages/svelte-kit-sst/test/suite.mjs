@@ -20,7 +20,7 @@ function run(cmd, args, cwd, env = {}) {
 }
 
 // Options mirror pkg/runtime/node/build.go in sst-community/sst.
-async function bundle(entry, outfile) {
+export async function bundle(entry, outfile) {
 	await build({
 		entryPoints: [entry],
 		outfile,
@@ -480,6 +480,43 @@ describe('adapter.supports', () => {
 		const b = run('npx', ['vite', 'build'], copy);
 		assert.notEqual(b.status, 0, 'expected the build to fail');
 		assert.match(b.out, /doesn't support `read`/);
+	});
+});
+
+describe('instrumentation.server', () => {
+	it('leaves the handlers alone when the app has no instrumentation file', () => {
+		const dir = path.join(output, 'server', 'lambda-handler');
+		assert.equal(fs.existsSync(path.join(dir, 'index-start.js')), false);
+		assert.equal(fs.existsSync(path.join(dir, 'stream-start.js')), false);
+		assert.match(fs.readFileSync(path.join(dir, 'index.js'), 'utf8'), /export async function handler/);
+	});
+
+	it('runs instrumentation.server before the app code in the bundled handlers', async () => {
+		const copy = path.join(tmp, 'instrumentation-fixture');
+		fs.cpSync(fixture, copy, { recursive: true, filter: (s) => !/[\\/](\.svelte-kit|node_modules)([\\/]|$)/.test(s) });
+		fs.symlinkSync(path.join(fixture, 'node_modules'), path.join(copy, 'node_modules'));
+		let config = fs.readFileSync(path.join(copy, configFile), 'utf8').replace('../../dist/index.js', path.join(root, 'dist', 'index.js'));
+		// SvelteKit 2 only builds the file behind this flag. SvelteKit 3 always does.
+		if (configFile === 'svelte.config.js') config = config.replace('adapter()', 'adapter(),\n\t\texperimental: { instrumentation: { server: true } }');
+		fs.writeFileSync(path.join(copy, configFile), config);
+		fs.writeFileSync(path.join(copy, 'src/instrumentation.server.ts'), `(globalThis as any).__order = ['instrumentation'];\n`);
+		fs.writeFileSync(path.join(copy, 'src/hooks.server.ts'), `(globalThis as any).__order?.push('hooks') ?? ((globalThis as any).__order = ['hooks']);\n`);
+		const b = run('npx', ['vite', 'build'], copy);
+		assert.equal(b.status, 0, b.out);
+		const dir = path.join(copy, '.svelte-kit', 'svelte-kit-sst', 'server', 'lambda-handler');
+		for (const name of ['index', 'stream']) {
+			const out = path.join(tmp, `instrumented-${name}.mjs`);
+			await bundle(path.join(dir, `${name}.js`), out);
+			// A new process, so the order is not mixed with the handlers loaded above.
+			const code = [
+				`globalThis.awslambda = { streamifyResponse: (fn) => fn };`,
+				`const { handler } = await import(${JSON.stringify(pathToFileURL(out).href)});`,
+				`console.log(JSON.stringify({ order: globalThis.__order, handler: typeof handler }));`
+			].join('\n');
+			const r = run(process.execPath, ['--input-type=module', '-e', code], tmp);
+			assert.equal(r.status, 0, r.out);
+			assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').pop()), { order: ['instrumentation', 'hooks'], handler: 'function' }, name);
+		}
 	});
 });
 });
