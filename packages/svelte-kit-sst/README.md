@@ -15,7 +15,7 @@ npm install svelte-kit-sst@npm:@sst-community/svelte-kit-sst
 
 To switch an existing project, change its dependency to `"svelte-kit-sst": "npm:@sst-community/svelte-kit-sst@<version>"` and reinstall.
 
-One package works with SvelteKit 2 and 3. It's tested with 2.70 and 3.0.
+One package works with SvelteKit 2 and 3. It's tested with 2.70.4 and 3.5.0.
 
 ### SvelteKit 3
 
