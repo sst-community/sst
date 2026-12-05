@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -55,7 +56,7 @@ func TestSecretsWhoseNonceLooksGzippedRead(t *testing.T) {
 	}
 	for name, newHome := range homes {
 		for i, nonce := range gzipMagicNonces {
-			t.Run(name, func(t *testing.T) {
+			t.Run(fmt.Sprintf("%s/nonce %d % x", name, i, nonce[:3]), func(t *testing.T) {
 				home := newHome(t)
 				app := "gzip-magic-" + randomHex(t, 4)
 				sealWithNonce(t, home, app, "dev", nonce, map[string]string{"Token": "abc"})
@@ -173,9 +174,15 @@ func TestTruncatedCompressedSecretsFail(t *testing.T) {
 	}
 	key := "secret/my-app/dev"
 	fake.objects[key] = fake.objects[key][:len(fake.objects[key])-6]
-	if secrets, err := GetSecrets(home, "my-app", "dev"); err == nil {
+	// gcm.Open's error is not exported and getJSON returns it as it is, so
+	// match its text; a failure anywhere else, such as reading the
+	// passphrase, must not pass.
+	const openFailed = "cipher: message authentication failed"
+	secrets, err := GetSecrets(home, "my-app", "dev")
+	if err == nil {
 		t.Fatalf("a truncated compressed secrets file read as %v", secrets)
-	} else {
-		t.Log(err)
+	}
+	if err.Error() != openFailed {
+		t.Fatalf("reading a truncated compressed secrets file: %v, want %q", err, openFailed)
 	}
 }
