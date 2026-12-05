@@ -382,7 +382,10 @@ export namespace task {
       };
       super(message);
       this.status = response.status;
-      this.errorType = data.__type?.split("#").pop();
+      this.errorType =
+        typeof data.__type === "string"
+          ? data.__type.split("#").pop()
+          : undefined;
       this.failures = Array.isArray(data.failures) ? data.failures : undefined;
       this.body = body;
     }
