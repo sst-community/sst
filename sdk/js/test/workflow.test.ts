@@ -8,18 +8,19 @@ import {
 // makes. `workflow.ts` calls `awsFetch` from `client.ts`, so that is replaced
 // with a function that calls `aws.fetch`. It has to happen before `workflow.ts`
 // is imported.
+// Spread the real module, so `client` and the other exports stay intact for
+// anything else in the process that imports them. Module mocks are global.
+const actualClient = await import("../src/aws/client.ts");
+// When a test hasn't set it, `aws.fetch` is the real `awsFetch`, so other test
+// files in the same process (such as task.test.ts, which stubs the global
+// `fetch`) are not answered by this mock.
 const aws = {
-  fetch: (async () => {
-    throw new Error("aws.fetch is not set");
-  }) as (
+  fetch: actualClient.awsFetch as (
     service: string,
     path: string,
     init: RequestInit,
   ) => Promise<Response>,
 };
-// Spread the real module, so `client` and the other exports stay intact for
-// anything else in the process that imports them. Module mocks are global.
-const actualClient = await import("../src/aws/client.ts");
 mock.module("../src/aws/client.ts", () => ({
   ...actualClient,
   awsFetch: (service: string, path: string, init: RequestInit) =>

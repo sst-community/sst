@@ -299,6 +299,31 @@ describe('requests', () => {
 		assert.equal(r.headers.location, '/ssr?name=redirected');
 	});
 
+	it('answers a revalidation of a server-rendered page with 304 and no body', async () => {
+		const ssr = (headers = {}) => handler(v2('/ssr', { query: 'name=Ada', cookies: ['visits=4'], headers: { accept: 'text/html', ...headers } }));
+		const first = await ssr();
+		assert.equal(first.statusCode, 200);
+		const etag = first.headers.etag;
+		assert.match(etag ?? '', /^"[^"]+"$/);
+		for (const ifNoneMatch of [etag, `W/${etag}`]) {
+			const r = await ssr({ 'if-none-match': ifNoneMatch });
+			assert.equal(r.statusCode, 304, ifNoneMatch);
+			assert.equal(r.body, '');
+			assert.equal(r.headers.etag, etag);
+			assert.ok(r.cookies.some((c) => c.startsWith('visits=5')), JSON.stringify(r.cookies));
+		}
+	});
+
+	it('sends Vary: Accept from a route with both a page and an endpoint', async () => {
+		const page = await handler(v2('/negotiate', { headers: { accept: 'text/html' } }));
+		assert.equal(page.statusCode, 200);
+		assert.match(page.body, /negotiate page/);
+		assert.match(page.headers.vary ?? '', /\baccept\b/i);
+		const json = await handler(v2('/negotiate', { headers: { accept: 'application/json' } }));
+		assert.deepEqual(JSON.parse(json.body), { from: 'endpoint' });
+		assert.match(json.headers.vary ?? '', /\baccept\b/i);
+	});
+
 	it('returns 500 when a route throws', async () => {
 		const r = await handler(v2('/boom', { headers: { accept: 'application/json' } }));
 		assert.equal(r.statusCode, 500);
@@ -480,6 +505,29 @@ describe('streaming', () => {
 		assert.equal(p.statusCode, 200);
 		assert.equal(p.headers['content-type'], 'image/png');
 		assert.deepEqual(p.bytes, readSource('png'));
+	});
+
+	it('answers a revalidation of a server-rendered page with 304 and no body bytes', async () => {
+		const ssr = (headers = {}) => stream(v2('/ssr', { query: 'name=Ada', cookies: ['visits=4'], headers: { accept: 'text/html', ...headers } }));
+		const first = await ssr();
+		assert.equal(first.statusCode, 200);
+		const etag = first.headers.etag;
+		assert.match(etag ?? '', /^"[^"]+"$/);
+		const r = await ssr({ 'if-none-match': etag });
+		assert.equal(r.statusCode, 304);
+		assert.equal(r.headers.etag, etag);
+		assert.equal(r.wrote, true, 'nothing was written, so Lambda would not send the headers');
+		assert.equal(r.bytes.length, 0);
+		assert.ok(r.cookies.some((c) => c.startsWith('visits=5')), JSON.stringify(r.cookies));
+	});
+
+	it('sends Vary: Accept from a route with both a page and an endpoint', async () => {
+		const page = await stream(v2('/negotiate', { headers: { accept: 'text/html' } }));
+		assert.match(page.body, /negotiate page/);
+		assert.match(page.headers.vary ?? '', /\baccept\b/i);
+		const json = await stream(v2('/negotiate', { headers: { accept: 'application/json' } }));
+		assert.deepEqual(JSON.parse(json.body), { from: 'endpoint' });
+		assert.match(json.headers.vary ?? '', /\baccept\b/i);
 	});
 
 	it('returns a redirect with its Location header', async () => {

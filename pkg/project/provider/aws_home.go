@@ -88,11 +88,7 @@ func (a *AwsHome) Get(ctx context.Context, key Key) ([]byte, error) {
 		return nil, err
 	}
 	defer result.Body.Close()
-	reader, err := gzipDecode(result.Body)
-	if err != nil {
-		return nil, err
-	}
-	return io.ReadAll(reader)
+	return readObject(key, result.Body)
 }
 
 func (a *AwsHome) Put(ctx context.Context, key Key, data []byte, opts PutOptions) error {

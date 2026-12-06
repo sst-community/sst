@@ -417,3 +417,21 @@ func TestGenerateLeavesUnchangedFiles(t *testing.T) {
 	require.NoError(t, typescript.Generate(dir, links, nil))
 	assert.True(t, written(files[0]), "a new link wasn't written")
 }
+
+// Biome reads one biome-ignore-all comment at the top of a file. Without
+// format and assist in it, biome format and biome check still report the
+// generated files. This checks the comment text; it doesn't run Biome.
+func TestGenerateHeaderHasBiomeIgnoreAll(t *testing.T) {
+	dir := setupProject(t, map[string]string{})
+	sub := filepath.Join(dir, "packages", "api")
+	require.NoError(t, os.MkdirAll(sub, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "package.json"), []byte("{}"), 0644))
+	links := common.Links{"MyBucket": {Properties: map[string]interface{}{"name": "my-bucket"}}}
+	require.NoError(t, typescript.Generate(dir, links, nil))
+
+	for _, file := range []string{filepath.Join(dir, "sst-env.d.ts"), filepath.Join(sub, "sst-env.d.ts")} {
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.Contains(t, string(content), "/* biome-ignore-all format lint assist: auto-generated */\n", file)
+	}
+}
