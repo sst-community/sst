@@ -1139,8 +1139,19 @@ describe("WebFunction", () => {
       ofType("aws:iam/policy:Policy").filter((policy) =>
         policy.name.startsWith(`${name}Link`),
       );
+    const attachmentsOf = (name: string) =>
+      Promise.all(
+        ofType("aws:iam/rolePolicyAttachment:RolePolicyAttachment")
+          .filter((attachment) => attachment.name.startsWith(`${name}Link`))
+          .map(async (attachment) => ({
+            role: await resolved(attachment.inputs.role),
+            policyArn: await resolved(attachment.inputs.policyArn),
+          })),
+      );
+    const arn = (name: string) =>
+      `arn:aws:test:us-east-1:111111111111:${name}`;
 
-    it("moves the grants of a managed group into a policy attached through the role", async () => {
+    it("moves the grants of a managed group into a policy attached to the role", async () => {
       const files = linked("ManagedFiles");
       const other = linked("ManagedOther");
       const fn = new WebFunction("Managed", {
@@ -1171,10 +1182,15 @@ describe("WebFunction", () => {
         },
       ]);
 
-      const role = await roleOf("Managed");
-      expect(role.managedPolicyArns).toEqual([
-        "arn:aws:test:us-east-1:111111111111:ManagedLinkStoragePolicy",
+      expect(await attachmentsOf("Managed")).toEqual([
+        {
+          role: await resolved(fn.nodes.role.name),
+          policyArn: arn("ManagedLinkStoragePolicy"),
+        },
       ]);
+      const role = await roleOf("Managed");
+      // attached one by one, so the role leaves other attachments alone (#312)
+      expect(role.managedPolicyArns).toBeUndefined();
       const inline = statementsOf(role.inline);
       expect(inline.map((item: any) => item.Action)).toEqual([
         ["ses:SendEmail"],
@@ -1189,10 +1205,10 @@ describe("WebFunction", () => {
       });
     });
 
-    // Pulumi deletes dependents first. The role, which detaches its managed
-    // policies when it's deleted or no longer lists them, must depend on each
-    // one, or `sst remove` fails with DeleteConflict.
-    it("deletes the role before its managed policies", async () => {
+    // Pulumi deletes dependents first. Each attachment must depend on its
+    // policy, or opting out and `sst remove` fail with DeleteConflict. The
+    // revision waits for the attachments, so it never serves without them.
+    it("detaches each managed policy before deleting it, and deploys the revision after", async () => {
       const files = linked("RemoveFiles");
       const jobs = linked("RemoveJobs");
       const fn = new WebFunction("Remove", {
@@ -1202,16 +1218,26 @@ describe("WebFunction", () => {
         linkPermissions: { managed: { Storage: [files], Jobs: [jobs] } },
       });
       await resolved(fn.url);
-      const role = dependencies.get("RemoveRole")!;
-      expect(role).toContainEqual(
-        expect.stringContaining("::RemoveLinkStoragePolicy"),
+      for (const group of ["Storage", "Jobs"]) {
+        const attachment = dependencies.get(
+          `RemoveLink${group}PolicyAttachment`,
+        );
+        expect(attachment).toBeDefined();
+        expect(attachment).toContainEqual(
+          expect.stringMatching(new RegExp(`::RemoveLink${group}Policy$`)),
+        );
+      }
+      const revision = dependencies.get("RemoveRevision");
+      expect(revision).toBeDefined();
+      expect(revision).toContainEqual(
+        expect.stringContaining("::RemoveLinkStoragePolicyAttachment"),
       );
-      expect(role).toContainEqual(
-        expect.stringContaining("::RemoveLinkJobsPolicy"),
+      expect(revision).toContainEqual(
+        expect.stringContaining("::RemoveLinkJobsPolicyAttachment"),
       );
     });
 
-    it("keeps every grant inline and lists no managed policies without it", async () => {
+    it("keeps every grant inline and leaves the role's managed policies alone without it", async () => {
       const files = linked("DefaultFiles");
       const fn = new WebFunction("Default", {
         entrypoint: "index.mjs",
@@ -1220,10 +1246,11 @@ describe("WebFunction", () => {
       });
       await resolved(fn.url);
       expect(policiesOf("Default")).toEqual([]);
+      expect(await attachmentsOf("Default")).toEqual([]);
       const role = await roleOf("Default");
-      // an empty list, not none: removing the option then detaches the policies
-      // before they are deleted, where a role left unset keeps them (#312)
-      expect(role.managedPolicyArns).toEqual([]);
+      // Unset, as before linkPermissions: a role that sets the list detaches a
+      // policy the app attached to it some other way (#312).
+      expect(role.managedPolicyArns).toBeUndefined();
       expect(
         statementsOf(role.inline).map((item: any) => item.Resource),
       ).toContainEqual(["arn:aws:s3:::DefaultFiles/*"]);
@@ -1241,10 +1268,13 @@ describe("WebFunction", () => {
         },
       });
       await resolved(fn.url);
-      const role = await roleOf("Retain");
-      expect(role.managedPolicyArns).toEqual([
-        "arn:aws:test:us-east-1:111111111111:RetainLinkStoragePolicy",
+      expect(await attachmentsOf("Retain")).toEqual([
+        {
+          role: await resolved(fn.nodes.role.name),
+          policyArn: arn("RetainLinkStoragePolicy"),
+        },
       ]);
+      const role = await roleOf("Retain");
       expect(
         statementsOf(role.inline).map((item: any) => item.Resource),
       ).toContainEqual(["arn:aws:s3:::RetainFiles/*"]);
@@ -1260,11 +1290,55 @@ describe("WebFunction", () => {
         linkPermissions: { managed: { Storage: [files] } },
       });
       await resolved(fn.nodes.role.arn);
-      const role = await roleOf("LocalManaged");
-      expect(role.managedPolicyArns).toEqual([
-        "arn:aws:test:us-east-1:111111111111:LocalManagedLinkStoragePolicy",
+      // nothing returned depends on it, so wait for it to be registered
+      await vi.waitFor(() =>
+        expect(dependencies.has("LocalManagedDev")).toBe(true),
+      );
+      expect(await attachmentsOf("LocalManaged")).toEqual([
+        {
+          role: await resolved(fn.nodes.role.name),
+          policyArn: arn("LocalManagedLinkStoragePolicy"),
+        },
       ]);
+      const role = await roleOf("LocalManaged");
       expect(role.inline).not.toContain("arn:aws:s3:::LocalFiles/*");
+      // the local server doesn't start before the policy is attached
+      const dev = dependencies.get("LocalManagedDev");
+      expect(dev).toBeDefined();
+      expect(dev).toContainEqual(
+        expect.stringContaining("::LocalManagedLinkStoragePolicyAttachment"),
+      );
+    });
+
+    // A role that sets managedPolicyArns detaches every policy not listed,
+    // the link policies included, and the function would lose their grants.
+    it("refuses managedPolicyArns in transform.role", () => {
+      const files = linked("TransformFiles");
+      const xray = "arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess";
+      expect(
+        () =>
+          new WebFunction("TransformObject", {
+            entrypoint: "index.mjs",
+            bundle: out,
+            link: [files],
+            linkPermissions: { managed: { Storage: [files] } },
+            transform: { role: { managedPolicyArns: [xray] } },
+          }),
+      ).toThrow(/can't set "managedPolicyArns" in "transform.role"/);
+      expect(
+        () =>
+          new WebFunction("TransformCallback", {
+            entrypoint: "index.mjs",
+            bundle: out,
+            link: [files],
+            linkPermissions: { managed: { Storage: [files] } },
+            transform: {
+              role: (args) => {
+                args.managedPolicyArns = [xray];
+              },
+            },
+          }),
+      ).toThrow(/can't set "managedPolicyArns" in "transform.role"/);
     });
 
     // The shape of #309: four queues and other links put the inline policy
