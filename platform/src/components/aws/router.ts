@@ -447,17 +447,22 @@ export interface RouterUrlRouteArgs extends RouteArgs {
    * Sign the requests to this route with the Router's [`protection`](/docs/component/aws/router/#protection).
    *
    * This only applies when the destination is a Lambda function URL (a host like
-   * `<id>.lambda-url.<region>.on.aws`) and the Router has `protection` set. For any
-   * other destination, such as a function URL behind a custom domain, the route is
-   * not signed and the option has no effect.
+   * `<id>.lambda-url.<region>.on.aws`) or a Lambda web function endpoint (a host like
+   * `<id>.lambda-web.<region>.on.aws`, or `<id>.lambda-web.global.on.aws` for a global
+   * one) and the Router has `protection` set. For any other destination, such as a
+   * function URL behind a custom domain, the route is not signed and the option has no
+   * effect.
    *
-   * It is off by default, because a URL can't tell a function URL with IAM
-   * authorization from a public one, so the route has to say that it should be signed.
+   * It is off by default, because a URL can't tell a function with IAM authorization
+   * from a public one, so the route has to say that it should be signed.
    *
-   * The signature replaces the `Authorization` header of the viewer's request.
-   * Signing is meant for function URLs with `"iam"` authorization. A public one is
-   * signed too, but gains nothing. CloudFront needs permission to invoke the
-   * function. [Read more](/docs/component/aws/router/#protection).
+   * For a function URL, the signature replaces the `Authorization` header of the
+   * viewer's request. For a web function endpoint, the signature goes in a separate
+   * header and the viewer's `Authorization` header is kept. A global endpoint is
+   * signed with `sigv4a`, any other with `sigv4`. Signing is meant for functions with
+   * `"iam"` authorization. A public one is signed too, but gains nothing. CloudFront
+   * needs permission to invoke the function.
+   * [Read more](/docs/component/aws/router/#protection).
    *
    * @default `false`
    * @example
@@ -2522,10 +2527,11 @@ async function handler(event) {
    * endpoint with Origin Access Control. It is off by default. CloudFront also needs
    * permission to invoke the function, as described under `protection`.
    *
-   * Web function endpoints require OAC signing behavior `always-amz-auth` and are
-   * incompatible with `protection: "oac-with-edge-signing"` (Lambda@Edge origin
-   * triggers). Use `protection: "oac"` for those origins. Prefer
-   * `WebFunction`'s `router` prop so SST also creates the resource policy.
+   * Web function endpoints are signed with the OAC signing behavior `always-amz-auth`,
+   * which keeps the viewer's `Authorization` header. They are incompatible with
+   * `protection: "oac-with-edge-signing"` (Lambda@Edge origin triggers). Use
+   * `protection: "oac"` for those origins. Prefer `WebFunction`'s `router` prop, so
+   * SST also creates the resource policy.
    *
    * A request that matches none of the Router's routes gets a 404. To catch it
    * instead, add a route for `/`.
