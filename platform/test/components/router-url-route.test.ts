@@ -223,4 +223,59 @@ describe("Router URL route protection", () => {
 
     expect(getOrigin(host).originAccessControlConfig).toBeUndefined();
   });
+
+  // The formats in the Lambda docs: a regional endpoint is
+  // {domain-id}.{shard-id}.lambda-web.{region}.on.aws, a global one
+  // {domain-id}.lambda-web.global.on.aws.
+  const webHost = "fgq93ytv2wm818kx.s9z.lambda-web.us-east-1.on.aws";
+  const webGlobalHost = "bcdfghjklmn.lambda-web.global.on.aws";
+
+  it("signs a Lambda web function hostname with always-amz-auth under oac", async () => {
+    const router = createRouter("oac");
+    router.route("/api", `https://${webHost}`, { protection: true });
+    await settle(webHost);
+    expect(getOrigin(webHost).originAccessControlConfig).toEqual({
+      enabled: true,
+      signingBehavior: "always-amz-auth",
+      signingProtocol: "sigv4",
+      originType: "lambda",
+    });
+  });
+
+  it("signs a global Lambda web function hostname with always-amz-auth and sigv4a", async () => {
+    const router = createRouter("oac");
+    router.route("/api", `https://${webGlobalHost}`, { protection: true });
+    await settle(webGlobalHost);
+    expect(getOrigin(webGlobalHost).originAccessControlConfig).toEqual({
+      enabled: true,
+      signingBehavior: "always-amz-auth",
+      signingProtocol: "sigv4a",
+      originType: "lambda",
+    });
+  });
+
+  it("also signs a web function hostname with one label before lambda-web", async () => {
+    const host = "abc123.lambda-web.us-east-1.on.aws";
+    const router = createRouter("oac");
+    router.route("/api", `https://${host}`, { protection: true });
+    await settle(host);
+    expect(getOrigin(host).originAccessControlConfig).toMatchObject({
+      signingBehavior: "always-amz-auth",
+      signingProtocol: "sigv4",
+    });
+  });
+
+  it.each([
+    "abc123.lambda-web.us-east-1.on.aws.example.com",
+    "not-a-web.lambda-website.us-east-1.on.aws",
+    "lambda-web.us-east-1.on.aws",
+    "abc123.lambda-web.on.aws",
+    // more labels than the documented formats have
+    "a.b.c.lambda-web.us-east-1.on.aws",
+  ])("does not sign the web-function look-alike hostname %s", async (host) => {
+    const router = createRouter("oac");
+    router.route("/api", `https://${host}`, { protection: true });
+    await settle(host);
+    expect(getOrigin(host).originAccessControlConfig).toBeUndefined();
+  });
 });

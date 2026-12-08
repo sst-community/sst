@@ -23,7 +23,7 @@ import {
   lambdaweb,
   s3,
 } from "@pulumi/aws";
-import { Component, Transform, transform } from "../component.js";
+import { Component, Prettify, Transform, transform } from "../component.js";
 import { Cdn, CdnArgs } from "./cdn.js";
 import { DurationMinutes, toSeconds } from "../duration.js";
 import { VisibleError } from "../error.js";
@@ -40,6 +40,9 @@ import {
 } from "./helpers/managed-link-permissions.js";
 import { RETENTION } from "./logging.js";
 import { Permission, permission } from "./permission.js";
+import { KvKeys } from "./providers/kv-keys.js";
+import { KvRoutesUpdate } from "./providers/kv-routes-update.js";
+import { normalizeRouteArgs, RouterRouteArgs } from "./router.js";
 import { Vpc } from "./vpc.js";
 import { warnOnce } from "../../util/warn.js";
 
@@ -227,7 +230,7 @@ export interface WebFunctionArgs {
   }>;
   /**
    * Configure authorization for the HTTPS endpoint.
-   * @default `{ authorization: "none" }`, or `{ authorization: "iam" }` with `domain`.
+   * @default `{ authorization: "none" }`, or `{ authorization: "iam" }` with `domain` or `router`.
    * @example
    * ```js
    * { url: { authorization: "iam" } }
@@ -239,9 +242,10 @@ export interface WebFunctionArgs {
      * requests and `lambda:InvokeWebFunctionEndpoint` permission. IAM requests must
      * include `X-Amz-Content-SHA256`, including the empty-payload hash for bodyless requests.
      *
-     * With `domain`, the endpoint uses `iam`, so the CloudFront distribution signs its
-     * requests with origin access control. `"none"` can't be set together with `domain`.
-     * @default `"none"`, or `"iam"` with `domain`.
+     * With `domain` or `router`, the endpoint uses `iam`, so CloudFront signs its
+     * requests with origin access control. `"none"` can't be set together with `domain`
+     * or `router`.
+     * @default `"none"`, or `"iam"` with `domain` or `router`.
      * @example
      * ```js
      * { url: { authorization: "iam" } }
@@ -256,6 +260,9 @@ export interface WebFunctionArgs {
    * Automatically manages domains hosted on AWS Route 53, Cloudflare, and Vercel. For other
    * providers, pass in a `cert` that validates domain ownership and add the DNS records.
    * The certificate must be in `us-east-1`, as CloudFront requires.
+   *
+   * Cannot be set together with [`router`](#router), which serves the function through
+   * a shared `Router` instead.
    *
    * The distribution calls the endpoint with origin access control. The endpoint uses
    * `iam` authorization, and SST adds a resource policy to the function that grants this
@@ -317,6 +324,64 @@ export interface WebFunctionArgs {
    * ```
    */
   domain?: CdnArgs["domain"];
+  /**
+   * Serve this web function through a shared `Router` instead of creating a
+   * standalone CloudFront distribution with `domain`.
+   *
+   * Use this for preview / personal stages that should reuse a permanent-stage
+   * Router (via `Router.get`) so deploys stay fast and hostnames stay stable
+   * under a wildcard like `*.dev.example.com`.
+   *
+   * Cannot be set together with `domain`. The endpoint uses IAM authorization.
+   * Route metadata always enables CloudFront OAC with `always-amz-auth`, so the
+   * shared Router does not need `protection: "oac"` for this path. A Router with
+   * `protection: "oac-with-edge-signing"` can't be used, because CloudFront
+   * rejects Lambda@Edge origin triggers on web function origins with OAC.
+   *
+   * The Router's cache policy has to include the `Authorization` header, so that a
+   * response that your server lets CloudFront cache isn't served to a caller with
+   * another `Authorization`. The Router does this from the version of SST that adds
+   * the `sst:ref:forwards-authorization` tag to its distribution. For a Router that
+   * an older version deployed, redeploy the stage that owns it. Until then, a stage
+   * that sets `router` on its web function fails with an error that says so. Other
+   * stages that reference the Router with `Router.get`, and routes that don't use
+   * `router`, are not affected.
+   *
+   * Once the stage that owns the Router is redeployed, `Authorization` is part of
+   * the cache key of all of that Router's lazy routes, not only this one.
+   *
+   * The Router waits for the function's [`timeout`](#timeout) for a response, up
+   * to 60 seconds, like the distribution that `domain` creates. Without that, a
+   * Router waits 20 seconds. A `readTimeout` on `router` takes precedence.
+   *
+   * :::caution
+   * The Router's cache key leaves out cookies, which the distribution that `domain`
+   * creates includes. If your server sends `Cache-Control` for a response that
+   * depends on a cookie, CloudFront can serve it to another user. Send
+   * `Cache-Control: private` or `no-store` for those responses.
+   * :::
+   *
+   * @example
+   *
+   * ```ts title="sst.config.ts"
+   * const router = new sst.aws.Router("MyRouter", {
+   *   domain: {
+   *     name: "dev.example.com",
+   *     aliases: ["*.dev.example.com"],
+   *   },
+   *   protection: "oac",
+   * });
+   *
+   * new sst.aws.WebFunction("Api", {
+   *   entrypoint: "src/server.ts",
+   *   router: {
+   *     instance: router,
+   *     domain: `${$app.stage}.dev.example.com`,
+   *   },
+   * });
+   * ```
+   */
+  router?: Prettify<RouterRouteArgs>;
   /**
    * Configure the central and HomeRegion-local CloudWatch log groups.
    * @default `{ retention: "1 month", applicationLogLevel: "INFO", systemLogLevel: "INFO" }`
@@ -450,7 +515,8 @@ export interface WebFunctionArgs {
         /**
          * The URL of your local server. Without `live`, it's also the URL this component
          * returns, with its path and query preserved. With `live`, the component returns
-         * the endpoint's URL instead, or the domain's with `domain`. `AWS_LAMBDA_HTTP_ENDPOINT` uses only the hostname
+         * the endpoint's URL instead, or the domain's with `domain` / `router`.
+         * `AWS_LAMBDA_HTTP_ENDPOINT` uses only the hostname
          * and port, since an HTTP listener cannot bind to a URL path.
          * @default `"http://localhost:8080"`
          * @example
@@ -580,7 +646,8 @@ export interface WebFunctionArgs {
      */
     operatorRole?: Transform<iam.RoleArgs>;
     /**
-     * Transform the CloudFront distribution, created when `domain` is set.
+     * Transform the CloudFront distribution, created when `domain` is set. It has no
+     * effect with `router`, which doesn't create a distribution.
      * @default No transform.
      * @example
      * ```js
@@ -589,8 +656,8 @@ export interface WebFunctionArgs {
      */
     cdn?: Transform<CdnArgs>;
     /**
-     * Transform the function's resource policy, created when `domain` is set. To allow
-     * other callers, add statements to it and keep the distribution's.
+     * Transform the function's resource policy, created when `domain` or `router` is
+     * set. To allow other callers, add statements to it and keep the distribution's.
      * @default No transform.
      * @example
      * ```js
@@ -620,8 +687,9 @@ export interface WebFunctionArgs {
  * The `WebFunction` component deploys an HTTP server to AWS Lambda web functions. It
  * uses Node.js 24 on Arm64 and a HomeRegion HTTPS endpoint. With `vpc`, its outbound
  * traffic goes through a VPC. With `domain`, it's served from a custom domain through
- * CloudFront. MultiRegion endpoints, custom runtimes, and event-source subscriptions are
- * not supported by this component.
+ * CloudFront. With `router`, it reuses a shared `Router` distribution instead.
+ * MultiRegion endpoints, custom runtimes, and event-source subscriptions are not
+ * supported by this component.
  *
  * Unlike `Function`, your entrypoint starts an HTTP listener; Lambda does not call an
  * exported handler. Each environment can serve concurrent requests and remain active
@@ -642,6 +710,11 @@ export interface WebFunctionArgs {
  * With `domain`, it also needs permission to manage CloudFront distributions, origin
  * access controls, cache policies and CloudFront Functions, the function's resource
  * policy, an ACM certificate in `us-east-1`, and the DNS records.
+ * With `router`, it also needs permission to update the Router's CloudFront key-value
+ * store (`cloudfront-keyvaluestore` / `KvKeys` and `KvRoutesUpdate`) and to create the
+ * function's resource policy granting the shared distribution
+ * `lambda:InvokeWebFunctionEndpoint`. Routers with `protection:
+ * "oac-with-edge-signing"` are rejected for this path.
  * These permissions belong to the deployment role, not the application execution role.
  * The function and code bucket names are retained across ordinary deployments.
  * SST manages both the central CloudWatch group and its HomeRegion `.local` group with
@@ -688,6 +761,7 @@ export class WebFunction extends Component implements Link.Linkable {
   private readonly cdn?: Cdn;
   private readonly originAccessControl?: cloudfront.OriginAccessControl;
   private readonly resourcePolicy?: lambdaweb.ResourcePolicy;
+  private readonly routerUrl?: Output<string>;
 
   constructor(
     name: string,
@@ -709,7 +783,11 @@ export class WebFunction extends Component implements Link.Linkable {
         128,
       );
     if (isPlainRecord(args.environment)) validateEnvironment(args.environment);
-    if (args.domain && isPlainRecord(args.url))
+    if (args.domain && args.router)
+      throw new VisibleError(
+        `The "${name}" WebFunction can't set both "domain" and "router". Use "router" to share a Router across stages, or "domain" for a dedicated distribution.`,
+      );
+    if ((args.domain || args.router) && isPlainRecord(args.url))
       validateDomainAuthorization(args.url.authorization);
     if (isPlainRecord(args.scaling)) {
       if (typeof args.scaling.maxEnvironments === "number")
@@ -792,7 +870,8 @@ export class WebFunction extends Component implements Link.Linkable {
         throw new VisibleError(
           `The "${name}" WebFunction's "url.authorization" must be "none" or "iam".`,
         );
-      if (args.domain) validateDomainAuthorization(url?.authorization);
+      if (args.domain || args.router)
+        validateDomainAuthorization(url?.authorization);
       if (logging?.retention !== undefined && !(logging.retention in RETENTION))
         throw new VisibleError(
           `The "${name}" WebFunction's "logging.retention" is invalid.`,
@@ -803,7 +882,7 @@ export class WebFunction extends Component implements Link.Linkable {
         maxEnvironments,
         rateLimit,
         authType:
-          url?.authorization === "iam" || args.domain
+          url?.authorization === "iam" || args.domain || args.router
             ? "IamAuth"
             : "ApplicationManaged",
         logging: logging ?? {},
@@ -1194,9 +1273,11 @@ export class WebFunction extends Component implements Link.Linkable {
     );
     this.endpoint = endpoint;
     const domain = createDomain();
+    const router = createRouter();
     this.cdn = domain?.cdn;
     this.originAccessControl = domain?.originAccessControl;
-    this.resourcePolicy = domain?.resourcePolicy;
+    this.resourcePolicy = domain?.resourcePolicy ?? router?.resourcePolicy;
+    this.routerUrl = router?.url;
 
     this.registerOutputs({
       _hint: this.url,
@@ -1464,7 +1545,9 @@ export class WebFunction extends Component implements Link.Linkable {
             : {}),
           // CloudFront sets X-Forwarded-Host, so the bridge keeps it; without a
           // domain, it drops a caller's
-          ...(args.domain ? { SST_WEB_FUNCTION_DOMAIN: "true" } : {}),
+          ...(args.domain || args.router
+            ? { SST_WEB_FUNCTION_DOMAIN: "true" }
+            : {}),
         }),
       );
       return { zip: output(bridgeZip()), cloudEnvironment };
@@ -1611,6 +1694,136 @@ export class WebFunction extends Component implements Link.Linkable {
       return { cdn, originAccessControl, resourcePolicy };
     }
 
+    function createRouter() {
+      if (!args.router) return;
+
+      const normalized = normalizeRouteArgs(args.router);
+      if (!normalized) return;
+
+      // Check the Router before anything is written. The KV entries, the route
+      // and the resource policy all read from `route`, so none of them is created
+      // when it rejects.
+      const route = normalized.apply((route) =>
+        all([route.routerProtection, route.routerForwardsAuthorization]).apply(
+          ([protection, forwardsAuthorization]) => {
+            // The Router's cache policy has to include `authorization`. A Router
+            // that an older version of SST deployed doesn't have the tag that says so.
+            if (!forwardsAuthorization)
+              throw new VisibleError(
+                `The "${name}" WebFunction can't use this Router yet. Its cache policy doesn't include the "Authorization" header, because the stage that owns the Router was last deployed with an older version of SST. Redeploy that stage, then deploy this one.`,
+              );
+            // The route metadata sets `always-amz-auth` OAC itself, so a Router with
+            // protection "none" still signs. Edge signing doesn't work: CloudFront
+            // rejects a Lambda@Edge origin trigger on a web function origin with OAC.
+            if (protection?.mode === "oac-with-edge-signing")
+              throw new VisibleError(
+                `The "${name}" WebFunction can't use a Router with protection "oac-with-edge-signing". CloudFront rejects Lambda@Edge origin triggers on web function origins with OAC. Use protection "oac" or omit protection (route metadata still enables always-amz-auth OAC).`,
+              );
+            return route;
+          },
+        ),
+      );
+
+      // A classic Function hashes `app-stage-name` for its route, so this one has its
+      // type in it too, and a Function and a WebFunction of the same name don't write
+      // the same KV key.
+      const routeNamespace = crypto
+        .createHash("md5")
+        .update(`${$app.name}-${$app.stage}-WebFunction-${name}`)
+        .digest("hex")
+        .substring(0, 4);
+
+      new KvKeys(
+        `${name}RouteKey`,
+        {
+          store: route.routerKvStoreArn,
+          namespace: routeNamespace,
+          entries: all([endpoint.domainName, route, settings.seconds]).apply(
+            ([domainName, route, seconds]) => {
+              // The Router waits 20 seconds for a response unless told otherwise.
+              // Wait as long as the function can run, up to 60 seconds, like the
+              // distribution that `domain` creates. An explicit `readTimeout` on the
+              // route wins.
+              const timeouts = {
+                connectionTimeout: route.connectionTimeout
+                  ? toSeconds(route.connectionTimeout)
+                  : undefined,
+                readTimeout: route.readTimeout
+                  ? toSeconds(route.readTimeout)
+                  : Math.min(seconds, 60),
+                keepAliveTimeout: route.keepAliveTimeout
+                  ? toSeconds(route.keepAliveTimeout)
+                  : undefined,
+              };
+              return {
+                metadata: JSON.stringify({
+                  host: domainName,
+                  rewrite: route.rewrite,
+                  origin: {
+                    originAccessControlConfig: {
+                      enabled: true,
+                      signingBehavior: "always-amz-auth",
+                      signingProtocol: "sigv4",
+                      originType: "lambda",
+                    },
+                    connectionAttempts: route.connectionAttempts,
+                    timeouts,
+                  },
+                }),
+              };
+            },
+          ),
+          purge: false,
+        },
+        { parent: self },
+      );
+      new KvRoutesUpdate(
+        `${name}RoutesUpdate`,
+        {
+          store: route.routerKvStoreArn,
+          namespace: route.routerKvNamespace,
+          key: "routes",
+          entry: route.apply((route) =>
+            ["url", routeNamespace, route.hostPattern, route.pathPrefix].join(
+              ",",
+            ),
+          ),
+        },
+        { parent: self },
+      );
+
+      const resourcePolicy = new lambdaweb.ResourcePolicy(
+        ...transform(
+          args.transform?.resourcePolicy,
+          `${name}ResourcePolicy`,
+          {
+            resourceArn: fn.arn,
+            policy: all([endpoint.arn, route.routerDistributionArn]).apply(
+              ([endpointArn, distributionArn]) =>
+                JSON.stringify({
+                  Version: "2012-10-17",
+                  Statement: [
+                    {
+                      Sid: "AllowCloudFrontInvoke",
+                      Effect: "Allow",
+                      Principal: { Service: "cloudfront.amazonaws.com" },
+                      Action: "lambda:InvokeWebFunctionEndpoint",
+                      Resource: endpointArn,
+                      Condition: {
+                        StringEquals: { "aws:SourceArn": distributionArn },
+                      },
+                    },
+                  ],
+                }),
+            ),
+          },
+          { parent: self },
+        ),
+      );
+
+      return { url: route.routerUrl, resourcePolicy };
+    }
+
     function normalizeVpc() {
       if (!args.vpc) return;
       if (args.vpc instanceof Vpc) {
@@ -1716,7 +1929,7 @@ export class WebFunction extends Component implements Link.Linkable {
     function validateDomainAuthorization(authorization: unknown) {
       if (authorization === "none")
         throw new VisibleError(
-          `The "${name}" WebFunction can't set "url.authorization" to "none" with "domain". Its endpoint uses IAM authorization, so that its CloudFront distribution signs its requests with origin access control.`,
+          `The "${name}" WebFunction can't set "url.authorization" to "none" with "domain" or "router". Its endpoint uses IAM authorization, so that CloudFront signs its requests with origin access control.`,
         );
     }
     function integer(
@@ -1838,21 +2051,26 @@ export class WebFunction extends Component implements Link.Linkable {
   }
 
   /**
-   * The full HTTPS URL (including `https://`). With `domain`, this is the custom domain's
-   * URL. In `sst dev`, it's the local URL, unless a web function is deployed there with
-   * `dev.live` or `dev: false`; then it's the endpoint's, or the domain's with `domain`.
+   * The full HTTPS URL (including `https://`). With `domain`, this is that custom
+   * domain's URL. With `router`, it's the Router URL for the route (the route's
+   * `domain` if set, otherwise the Router's own URL, plus any path prefix). In
+   * `sst dev`, it's the local URL, unless a web function is deployed there with
+   * `dev.live` or `dev: false`; then it's the endpoint's, or that routed /
+   * domain URL.
    */
   public get url(): Output<string> {
     return (
       this.devUrl ??
+      this.routerUrl ??
       (this.cdn
         ? this.cdn.domainUrl.apply((url) => url!)
         : interpolate`https://${this.endpoint!.domainName}`)
     );
   }
   /**
-   * The URL of the endpoint's own domain. With `domain`, requests to it need to be
-   * signed. Not available in `sst dev`, unless `dev.live` is set or `dev` is `false`.
+   * The URL of the endpoint's own domain. With `domain` or `router`, requests to it need
+   * to be signed. Not available in `sst dev`, unless `dev.live` is set or `dev` is
+   * `false`.
    */
   public get endpointUrl() {
     return this.endpoint && interpolate`https://${this.endpoint.domainName}`;
@@ -1906,17 +2124,18 @@ export class WebFunction extends Component implements Link.Linkable {
       operatorRole: this.operatorRole,
       /**
        * The CloudFront distribution in front of the endpoint. Only created when
-       * `domain` is set.
+       * `domain` is set. Not created when routing through `router`.
        */
       cdn: this.cdn,
       /**
        * The origin access control the distribution signs requests with. Only created
-       * when `domain` is set.
+       * when `domain` is set. Not created when routing through `router` (the Router
+       * configures OAC via `updateRequestOrigin`).
        */
       originAccessControl: this.originAccessControl,
       /**
        * The function's resource policy, which grants the distribution permission to
-       * invoke the endpoint. Only created when `domain` is set.
+       * invoke the endpoint. Created when `domain` or `router` is set.
        */
       resourcePolicy: this.resourcePolicy,
     };

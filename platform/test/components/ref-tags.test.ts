@@ -77,7 +77,23 @@ describe("tags that .get() reads survive user tags", () => {
       "sst:ref:kv-namespace": expect.any(String),
       "sst:ref:version": "2",
       "sst:ref:protection": "none",
+      "sst:ref:forwards-authorization": "true",
     });
+  });
+
+  it("Router's server cache policy has authorization in the cache key", async () => {
+    new Router("Keyed");
+    await settle();
+    const policy = createdResources.find(
+      (r) =>
+        r.type === "aws:cloudfront/cachePolicy:CachePolicy" &&
+        r.name === "KeyedServerCachePolicy",
+    );
+    expect(policy).toBeDefined();
+    expect(
+      policy!.inputs.parametersInCacheKeyAndForwardedToOrigin.headersConfig
+        .headers.items,
+    ).toEqual(["authorization", "x-open-next-cache-key", "x-forwarded-host"]);
   });
 
   it("Router with transform.cdn tags as an object keeps sst:ref tags", async () => {
@@ -90,6 +106,7 @@ describe("tags that .get() reads survive user tags", () => {
     expect(tags["sst:ref:version"]).toBe("2");
     expect(tags["sst:ref:kv"]).toBe("arn:mock:TaggedKvStore");
     expect(tags["sst:ref:protection"]).toBe("none");
+    expect(tags["sst:ref:forwards-authorization"]).toBe("true");
   });
 
   it("Router with a transform.cdn function that replaces tags keeps sst:ref tags", async () => {

@@ -102,6 +102,29 @@ vi.mock(
   },
 );
 
+// KvKeys / KvRoutesUpdate use rpc.Provider dynamic resources; stand in as
+// ordinary CustomResources so Pulumi mocks capture them.
+vi.mock("../../src/components/aws/providers/kv-keys", async () => {
+  const { CustomResource } = await import("@pulumi/pulumi");
+  return {
+    KvKeys: class extends CustomResource {
+      constructor(name: string, args: object, opts?: object) {
+        super("sst:aws:KvKeys", name, { ...args }, opts);
+      }
+    },
+  };
+});
+vi.mock("../../src/components/aws/providers/kv-routes-update", async () => {
+  const { CustomResource } = await import("@pulumi/pulumi");
+  return {
+    KvRoutesUpdate: class extends CustomResource {
+      constructor(name: string, args: object, opts?: object) {
+        super("sst:aws:KvRoutesUpdate", name, { ...args }, opts);
+      }
+    },
+  };
+});
+
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-function-"));
 const platformRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -411,6 +434,20 @@ async function buildFailureHarness() {
         global.$util = pulumi;
         global.$dev = false;
         global.$cli = {paths:{root,work:root+"/.sst",platform:root},state:{version:{}}};
+        class StubRouter extends pulumi.ComponentResource {
+          constructor(name, protection, forwardsAuthorization) {
+            super("test:StubRouter", name);
+            this.url = pulumi.output("https://dev.example.com");
+            this.nodes = {cdn:{nodes:{distribution:{id:pulumi.output("E123DIST")}}}};
+            this._hasInlineRoutes = pulumi.output(false);
+            this._kvNamespace = pulumi.output("rtr1");
+            this._kvStoreArn = pulumi.output("arn:aws:cloudfront::ACCOUNT:key-value-store/kv");
+            this._protection = pulumi.output({mode:protection});
+            this._forwardsAuthorization = pulumi.output(forwardsAuthorization);
+            this._distributionArn = pulumi.output("arn:aws:cloudfront::ACCOUNT:distribution/E123DIST");
+            this.registerOutputs({});
+          }
+        }
         const registered = [];
         const errors = [];
         process.on("unhandledRejection", error => errors.push(String(error?.message ?? error)));
@@ -430,10 +467,12 @@ async function buildFailureHarness() {
         (async () => {
           let message;
           try {
-            const bundleCase = mode.startsWith("env") || mode.startsWith("symlink");
+            const bundleCase = mode.startsWith("env") || mode.startsWith("symlink") || mode.startsWith("router");
+            const router = mode.startsWith("router") ? new StubRouter("Shared", mode === "routerEdge" || mode === "routerOldEdge" ? "oac-with-edge-signing" : "oac", mode !== "routerOld" && mode !== "routerOldEdge") : undefined;
             const fn = new WebFunction("Failed", {
               entrypoint:bundleCase ? "index.mjs" : mode === "missing" ? "not-found.ts" : "src/server.ts",
               ...(bundleCase ? {bundle:root+"/bundle"} : {}),
+              ...(router ? {router:{instance:router}} : {}),
               ...(mode === "envType" ? {environment:{INVALID:42}} : {}),
               ...(mode === "envTotal" ? {environment:Object.fromEntries(Array.from({length:8},(_,i)=>["KEY"+i,"a".repeat(4096)]))} : {}),
               ...(mode === "envEmpty" ? {environment:{EMPTY:""}} : {}),
@@ -453,6 +492,21 @@ async function buildFailureHarness() {
     packages: "external",
     logLevel: "silent",
     plugins: [
+      {
+        // dynamic resources can't be serialized here; ordinary ones stand in
+        name: "kv-resources",
+        setup(plugin) {
+          plugin.onLoad(
+            { filter: /providers\/kv-(keys|routes-update)\.ts$/ },
+            (args) => ({
+              contents: `import { CustomResource } from "@pulumi/pulumi";
+            export class KvKeys extends CustomResource { constructor(name, args, opts) { super("sst:aws:KvKeys", name, { ...args }, opts); } }
+            export class KvRoutesUpdate extends CustomResource { constructor(name, args, opts) { super("sst:aws:KvRoutesUpdate", name, { ...args }, opts); } }`,
+              loader: "js",
+            }),
+          );
+        },
+      },
       {
         name: "offline-rpc",
         setup(plugin) {
@@ -2143,7 +2197,7 @@ describe("WebFunction", () => {
             domain: { name: "api.example.com", dns: false, cert },
           }),
       ).toThrow(
-        'The "PublicDomain" WebFunction can\'t set "url.authorization" to "none" with "domain". Its endpoint uses IAM authorization, so that its CloudFront distribution signs its requests with origin access control.',
+        'The "PublicDomain" WebFunction can\'t set "url.authorization" to "none" with "domain" or "router". Its endpoint uses IAM authorization, so that CloudFront signs its requests with origin access control.',
       );
     });
 
@@ -2206,6 +2260,291 @@ describe("WebFunction", () => {
         ofType("aws:lambdaweb/resourcePolicy:ResourcePolicy"),
       ).toHaveLength(0);
     });
+  });
+
+  describe("router", () => {
+    type Protection = "none" | "oac" | "oac-with-edge-signing";
+    const distributionArn = "arn:aws:cloudfront::ACCOUNT:distribution/E123DIST";
+    const kvStoreArn = "arn:aws:cloudfront::ACCOUNT:key-value-store/kv";
+
+    // What a Router that `Router.get` returns gives `normalizeRouteArgs`. It has
+    // to be a component: a plain object is unwrapped by `all()`.
+    class StubRouter extends pulumi.ComponentResource {
+      url: pulumi.Output<string>;
+      nodes = {
+        cdn: {
+          nodes: { distribution: { id: pulumi.output("E123DIST") } },
+        },
+      };
+      _hasInlineRoutes = pulumi.output(false);
+      _kvNamespace = pulumi.output("rtr1");
+      _kvStoreArn = pulumi.output(kvStoreArn);
+      _protection: pulumi.Output<{ mode: Protection }>;
+      _forwardsAuthorization: pulumi.Output<boolean>;
+      _distributionArn = pulumi.output(distributionArn);
+      constructor(
+        name: string,
+        protection: Protection = "oac",
+        forwardsAuthorization = true,
+      ) {
+        super("test:StubRouter", name);
+        this.url = pulumi.output("https://dev.example.com");
+        this._protection = pulumi.output({ mode: protection });
+        this._forwardsAuthorization = pulumi.output(forwardsAuthorization);
+        this.registerOutputs({});
+      }
+    }
+    let stubs = 0;
+    function stubRouter(
+      protection?: Protection,
+      forwardsAuthorization?: boolean,
+    ) {
+      return new StubRouter(
+        `StubRouter${stubs++}`,
+        protection,
+        forwardsAuthorization,
+      ) as any;
+    }
+
+    // Wait until the function is built and the route's resources are registered.
+    async function deployed(
+      fn: InstanceType<typeof WebFunction>,
+      name: string,
+    ) {
+      await resolved(fn.endpointUrl!);
+      await resolved(fn.nodes.resourcePolicy!.policy);
+      for (let i = 0; i < 500; i++) {
+        if (
+          resources.some((r) => r.name === `${name}RouteKey`) &&
+          resources.some((r) => r.name === `${name}RoutesUpdate`)
+        )
+          return;
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      throw new Error(`The route of ${name} was not written`);
+    }
+
+    // The KV entry that the route is written as.
+    async function routeMetadata(name: string) {
+      const key = named(`${name}RouteKey`, "sst:aws:KvKeys");
+      expect(await resolved(key.inputs.store)).toBe(kvStoreArn);
+      expect(key.inputs.purge).toBe(false);
+      const entries = await resolved(key.inputs.entries);
+      return {
+        namespace: key.inputs.namespace as string,
+        metadata: JSON.parse(entries.metadata),
+      };
+    }
+
+    it("rejects domain and router together", () => {
+      expect(
+        () =>
+          new WebFunction("Both", {
+            entrypoint: "index.mjs",
+            bundle: out,
+            domain: {
+              name: "api.example.com",
+              dns: false,
+              cert: "arn:aws:acm:us-east-1:ACCOUNT:certificate/00000000-0000-0000-0000-000000000000",
+            },
+            router: { instance: stubRouter() },
+          }),
+      ).toThrow(/can't set both "domain" and "router"/);
+    });
+
+    it("rejects none authorization with router", () => {
+      expect(
+        () =>
+          new WebFunction("PublicRouter", {
+            entrypoint: "index.mjs",
+            bundle: out,
+            url: { authorization: "none" },
+            router: { instance: stubRouter() },
+          }),
+      ).toThrow(
+        'The "PublicRouter" WebFunction can\'t set "url.authorization" to "none" with "domain" or "router". Its endpoint uses IAM authorization, so that CloudFront signs its requests with origin access control.',
+      );
+    });
+
+    it.each<Protection>(["none", "oac"])(
+      "writes the route, the policy and the URL with Router protection %s",
+      async (protection) => {
+        const name = `Routed${protection}`;
+        const fn = new WebFunction(name, {
+          entrypoint: "index.mjs",
+          bundle: out,
+          router: {
+            instance: stubRouter(protection),
+            domain: "app.dev.example.com",
+          },
+        });
+        await deployed(fn, name);
+        expect(await resolved(fn.url)).toBe("https://app.dev.example.com");
+        expect(await resolved(fn.endpointUrl!)).toBe(
+          `https://${name.toLowerCase()}endpoint.example.com`,
+        );
+
+        // Only the shared distribution may call the endpoint, with IAM.
+        expect(endpointInputs(name).authType).toBe("IamAuth");
+        // No distribution of its own.
+        expect(fn.nodes.cdn).toBeUndefined();
+        expect(ofType("aws:cloudfront/distribution:Distribution")).toEqual([]);
+
+        const { namespace, metadata } = await routeMetadata(name);
+        expect(metadata).toEqual({
+          host: `${name.toLowerCase()}endpoint.example.com`,
+          origin: {
+            originAccessControlConfig: {
+              enabled: true,
+              signingBehavior: "always-amz-auth",
+              signingProtocol: "sigv4",
+              originType: "lambda",
+            },
+            // the function's default timeout of 30 seconds
+            timeouts: { readTimeout: 30 },
+          },
+        });
+
+        // not the namespace that a classic Function of the same name would write
+        expect(namespace).not.toBe(
+          crypto
+            .createHash("md5")
+            .update(`app-test-${name}`)
+            .digest("hex")
+            .substring(0, 4),
+        );
+        const update = named(`${name}RoutesUpdate`, "sst:aws:KvRoutesUpdate");
+        expect(await resolved(update.inputs.store)).toBe(kvStoreArn);
+        expect(await resolved(update.inputs.namespace)).toBe("rtr1");
+        expect(update.inputs.key).toBe("routes");
+        expect(await resolved(update.inputs.entry)).toBe(
+          `url,${namespace},app\\.dev\\.example\\.com,`,
+        );
+
+        const policy = named(
+          `${name}ResourcePolicy`,
+          "aws:lambdaweb/resourcePolicy:ResourcePolicy",
+        );
+        expect(JSON.parse(await resolved(policy.inputs.policy))).toEqual({
+          Version: "2012-10-17",
+          Statement: [
+            {
+              Sid: "AllowCloudFrontInvoke",
+              Effect: "Allow",
+              Principal: { Service: "cloudfront.amazonaws.com" },
+              Action: "lambda:InvokeWebFunctionEndpoint",
+              // the endpoint's ARN
+              Resource: expect.stringMatching(
+                new RegExp(`/endpoint/${endpointInputs(name).endpointName}$`),
+              ),
+              Condition: { StringEquals: { "aws:SourceArn": distributionArn } },
+            },
+          ],
+        });
+      },
+    );
+
+    it("puts the path prefix in the URL and the route", async () => {
+      const fn = new WebFunction("Prefixed", {
+        entrypoint: "index.mjs",
+        bundle: out,
+        router: { instance: stubRouter(), path: "/api" },
+      });
+      await deployed(fn, "Prefixed");
+      expect(await resolved(fn.url)).toBe("https://dev.example.com/api");
+      const { namespace } = await routeMetadata("Prefixed");
+      const update = named("PrefixedRoutesUpdate", "sst:aws:KvRoutesUpdate");
+      expect(await resolved(update.inputs.entry)).toBe(
+        `url,${namespace},,/api`,
+      );
+    });
+
+    it.each([
+      ["a timeout of 45 seconds", "45 seconds", undefined, 45],
+      ["a timeout over the limit", "5 minutes", undefined, 60],
+      ["an explicit readTimeout", "45 seconds", "10 seconds", 10],
+      [
+        "an explicit readTimeout over the function's",
+        "10 seconds",
+        "50 seconds",
+        50,
+      ],
+    ] as const)(
+      "sets the read timeout from %s",
+      async (_title, timeout, readTimeout, expected) => {
+        const name = `Timeout${timeout.replace(/\W/g, "")}${expected}`;
+        const fn = new WebFunction(name, {
+          entrypoint: "index.mjs",
+          bundle: out,
+          timeout,
+          router: {
+            instance: stubRouter(),
+            ...(readTimeout ? { readTimeout } : {}),
+            keepAliveTimeout: "30 seconds",
+            connectionAttempts: 2,
+          },
+        });
+        await deployed(fn, name);
+        const { metadata } = await routeMetadata(name);
+        expect(metadata.origin.timeouts).toEqual({
+          readTimeout: expected,
+          keepAliveTimeout: 30,
+        });
+        expect(metadata.origin.connectionAttempts).toBe(2);
+      },
+    );
+
+    // A failed Output is rejected once for every resource that reads it, so these
+    // run in the failure harness: it records what was registered before the error.
+    it.each([
+      {
+        mode: "routerOk",
+        expected: undefined,
+      },
+      {
+        mode: "routerEdge",
+        expected: 'can\'t use a Router with protection "oac-with-edge-signing"',
+      },
+      {
+        mode: "routerOld",
+        expected: "Redeploy that stage, then deploy this one.",
+      },
+      // an old Router that also has edge signing gets the message to redeploy first
+      {
+        mode: "routerOldEdge",
+        expected: "Redeploy that stage, then deploy this one.",
+      },
+    ])(
+      "checks the Router before it writes anything: $mode",
+      async ({ mode, expected }) => {
+        const result = await promisify(execFile)(
+          process.execPath,
+          [failureHarness, root, mode],
+          { timeout: 10000 },
+        );
+        const observed = JSON.parse(result.stdout.trim());
+        const written = [
+          "sst:aws:KvKeys",
+          "sst:aws:KvRoutesUpdate",
+          "aws:lambdaweb/resourcePolicy:ResourcePolicy",
+        ];
+        if (!expected) {
+          // the same setup with a good Router writes all three
+          expect(observed.message).toBeUndefined();
+          for (const type of written)
+            expect(observed.registered).toContain(type);
+          return;
+        }
+        expect(observed.message).toContain(expected);
+        for (const type of written)
+          expect(observed.registered).not.toContain(type);
+        expect(
+          observed.errors.every((message: string) =>
+            message.includes(expected),
+          ),
+        ).toBe(true);
+      },
+    );
   });
 
   it("rejects a missing copyFiles source", () => {
