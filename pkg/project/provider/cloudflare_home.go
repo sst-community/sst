@@ -101,11 +101,7 @@ func (c *CloudflareHome) Get(ctx context.Context, key Key) ([]byte, error) {
 		}
 		return nil, err
 	}
-	reader, err := gzipDecode(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	return io.ReadAll(reader)
+	return readObject(key, bytes.NewReader(data))
 }
 
 // Put with IfAbsent reads, then writes, as the CLIs before it did: the API

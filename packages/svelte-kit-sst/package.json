@@ -42,7 +42,7 @@
     "@sveltejs/kit": "^2.0.0 || ^3.0.0"
   },
   "devDependencies": {
-    "@sveltejs/kit": "3.0.0",
+    "@sveltejs/kit": "3.5.0",
     "@types/aws-lambda": "8.10.162",
     "@types/node": "24.19.1",
     "esbuild": "0.27.2",

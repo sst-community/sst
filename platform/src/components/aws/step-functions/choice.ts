@@ -1,4 +1,5 @@
 import { ComponentResourceOptions } from "@pulumi/pulumi";
+import { FunctionPermissionArgs } from "../function.js";
 import { isJSONata, JSONata, State, StateArgs } from "./state";
 
 export interface ChoiceArgs extends StateArgs { }
@@ -163,10 +164,15 @@ export class Choice extends State {
   /**
    * @internal
    */
-  public assertStateNameUnique(states: Map<string, State> = new Map()) {
-    super.assertStateNameUnique(states);
-    this.choices.forEach((c) => c.next.assertStateNameUnique(states));
-    this.defaultNext?.assertStateNameUnique(states);
+  public assertStateNameUnique(
+    states: Map<string, State> = new Map(),
+    path: State[] = [],
+  ) {
+    if (path.includes(this)) return;
+    const inner: State[] = [...path, this];
+    super.assertStateNameUnique(states, path);
+    this.choices.forEach((c) => c.next.assertStateNameUnique(states, inner));
+    this.defaultNext?.assertStateNameUnique(states, inner);
   }
 
   /**
@@ -175,32 +181,44 @@ export class Choice extends State {
   public assertStateNotReused(
     states: Map<State, string> = new Map(),
     graphId: string = "main",
+    path: State[] = [],
   ) {
-    super.assertStateNotReused(states, graphId);
-    this.choices.forEach((c) => c.next.assertStateNotReused(states, graphId));
-    this.defaultNext?.assertStateNotReused(states, graphId);
+    if (path.includes(this)) return;
+    const inner: State[] = [...path, this];
+    super.assertStateNotReused(states, graphId, path);
+    this.choices.forEach((c) =>
+      c.next.assertStateNotReused(states, graphId, inner),
+    );
+    this.defaultNext?.assertStateNotReused(states, graphId, inner);
   }
 
   /**
    * @internal
    */
-  public getPermissions(opts?: ComponentResourceOptions) {
+  public getPermissions(
+    opts?: ComponentResourceOptions,
+    path: State[] = [],
+  ): FunctionPermissionArgs[] {
+    if (path.includes(this)) return [];
+    const inner: State[] = [...path, this];
     return [
-      ...this.choices.flatMap((c) => c.next.getPermissions(opts)),
-      ...(this.defaultNext?.getPermissions(opts) || []),
-      ...super.getPermissions(opts),
+      ...this.choices.flatMap((c) => c.next.getPermissions(opts, inner)),
+      ...(this.defaultNext?.getPermissions(opts, inner) || []),
+      ...super.getPermissions(opts, path),
     ];
   }
 
   /**
    * @internal
    */
-  public serialize() {
+  public serialize(path: State[] = []): Record<string, any> {
+    if (path.includes(this)) return {};
+    const inner: State[] = [...path, this];
     return {
-      ...super.serialize(),
-      ...this.defaultNext?.serialize(),
+      ...super.serialize(path),
+      ...this.defaultNext?.serialize(inner),
       ...this.choices.reduce(
-        (acc, c) => ({ ...acc, ...c.next.serialize() }),
+        (acc, c) => ({ ...acc, ...c.next.serialize(inner) }),
         {},
       ),
     };
