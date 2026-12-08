@@ -1680,6 +1680,14 @@ export class WebFunction extends Component implements Link.Linkable {
       // CloudFront rejects Lambda@Edge origin triggers on web function OAC origins.
       // This check runs in .apply(); invalid modes fail the deploy. KV/resources
       // may already be registered by then — a fixed redeploy overwrites the entry.
+      // The Router's cache policy has to forward `authorization`. Routers deployed
+      // by older code don't have the tag that says so.
+      route.routerForwardsAuthorization.apply((forwards) => {
+        if (!forwards)
+          throw new VisibleError(
+            `The "${name}" WebFunction can't use this Router yet. Its cache policy doesn't forward the "Authorization" header, because the stage that owns the Router was last deployed with an older version of SST. Redeploy that stage, then deploy this one.`,
+          );
+      });
       route.routerProtection.apply((protection) => {
         if (protection?.mode === "oac-with-edge-signing") {
           throw new VisibleError(

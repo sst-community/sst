@@ -77,6 +77,7 @@ describe("tags that .get() reads survive user tags", () => {
       "sst:ref:kv-namespace": expect.any(String),
       "sst:ref:version": "2",
       "sst:ref:protection": "none",
+      "sst:ref:forwards-authorization": "true",
     });
   });
 
@@ -90,6 +91,7 @@ describe("tags that .get() reads survive user tags", () => {
     expect(tags["sst:ref:version"]).toBe("2");
     expect(tags["sst:ref:kv"]).toBe("arn:mock:TaggedKvStore");
     expect(tags["sst:ref:protection"]).toBe("none");
+    expect(tags["sst:ref:forwards-authorization"]).toBe("true");
   });
 
   it("Router with a transform.cdn function that replaces tags keeps sst:ref tags", async () => {

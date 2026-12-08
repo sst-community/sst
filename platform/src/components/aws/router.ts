@@ -1430,6 +1430,7 @@ export class Router extends Component implements Link.Linkable {
   private kvNamespace?: Output<string>;
   private hasInlineRoutes: Output<boolean>;
   private _protectionMode: Output<ProtectionConfig>;
+  private forwardsAuthorization: Output<boolean>;
 
   constructor(
     name: string,
@@ -1437,7 +1438,7 @@ export class Router extends Component implements Link.Linkable {
     opts: ComponentResourceOptions = {},
   ) {
     super(__pulumiType, name, args, opts);
-    const _refVersion = 3;
+    const _refVersion = 2;
     const self = this;
     this.constructorName = name;
     this.constructorOpts = opts;
@@ -1449,6 +1450,7 @@ export class Router extends Component implements Link.Linkable {
       this.kvNamespace = ref.kvNamespace;
       this.hasInlineRoutes = ref.hasInlineRoutes;
       this._protectionMode = ref.protection;
+      this.forwardsAuthorization = ref.forwardsAuthorization;
       registerOutputs();
       return;
     }
@@ -1485,6 +1487,8 @@ export class Router extends Component implements Link.Linkable {
     this.kvNamespace = kvNamespace;
     this.hasInlineRoutes = output(hasInlineRoutes);
     this._protectionMode = protection;
+    // Only the lazy routes' cache policy forwards `authorization`.
+    this.forwardsAuthorization = output(!hasInlineRoutes);
     createInvalidation();
     registerOutputs();
 
@@ -1527,6 +1531,10 @@ export class Router extends Component implements Link.Linkable {
           kvNamespace: tags?.["sst:ref:kv-namespace"],
           hasInlineRoutes: tags?.["sst:ref:kv"] === undefined,
           protection: tags?.["sst:ref:protection"] ?? "none",
+          // A Router deployed before the cache policy forwarded `authorization`
+          // has no such tag.
+          forwardsAuthorization:
+            tags?.["sst:ref:forwards-authorization"] === "true",
         };
       });
 
@@ -1535,6 +1543,7 @@ export class Router extends Component implements Link.Linkable {
         kvStoreArn: tags.kvStoreArn,
         kvNamespace: tags.kvNamespace,
         hasInlineRoutes: tags.hasInlineRoutes,
+        forwardsAuthorization: tags.forwardsAuthorization,
         protection: tags.protection.apply((p) => ({
           mode: p as ProtectionConfig["mode"],
         })),
@@ -2190,10 +2199,10 @@ async function handler(event) {
                 headersConfig: {
                   headerBehavior: "whitelist",
                   headers: {
-                    // authorization: GET/HEAD only forward it when it's in the
-                    // cache policy. Required for IAM / app auth (esp. Lambda
-                    // web function origins). Changes cache keying for all lazy
-                    // routes — bump _refVersion so Router.get stages redeploy.
+                    // CloudFront forwards `authorization` on GET and HEAD only when
+                    // it's in the cache policy. It also becomes part of the cache
+                    // key. The `sst:ref:forwards-authorization` tag tells
+                    // `Router.get` that this Router has it.
                     items: [
                       "authorization",
                       "x-open-next-cache-key",
@@ -2343,6 +2352,9 @@ async function handler(event) {
           "sst:ref:kv-namespace": kvNamespace,
           "sst:ref:version": _refVersion.toString(),
           "sst:ref:protection": protection.apply((p) => p.mode),
+          // The cache policy below forwards `authorization`. `Router.get` reads
+          // this tag, and a Router deployed earlier doesn't have it.
+          "sst:ref:forwards-authorization": "true",
         };
         const [cdnName, cdnArgs, cdnOpts] = transform(
           args.transform?.cdn,
@@ -2478,6 +2490,11 @@ async function handler(event) {
   /** @internal */
   public get _protection() {
     return this._protectionMode;
+  }
+
+  /** @internal */
+  public get _forwardsAuthorization() {
+    return this.forwardsAuthorization;
   }
 
   /** @internal */
@@ -3433,6 +3450,7 @@ export function normalizeRouteArgs(
         routerKvNamespace: v.instance._kvNamespace!,
         routerKvStoreArn: v.instance._kvStoreArn!,
         routerProtection: v.instance._protection,
+        routerForwardsAuthorization: v.instance._forwardsAuthorization,
         routerDistributionArn: v.instance._distributionArn,
         rewrite: v.rewrite,
         readTimeout: v.readTimeout,
