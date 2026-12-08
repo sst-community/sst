@@ -459,9 +459,10 @@ export interface RouterUrlRouteArgs extends RouteArgs {
    * For a function URL, the signature replaces the `Authorization` header of the
    * viewer's request. For a web function endpoint, the signature goes in a separate
    * header and the viewer's `Authorization` header is kept. A global endpoint is
-   * signed with `sigv4a`, any other with `sigv4`. Signing is meant for functions with
-   * `"iam"` authorization. A public one is signed too, but gains nothing. CloudFront
-   * needs permission to invoke the function.
+   * signed with `sigv4a`, any other with `sigv4`. The `sigv4a` case is only covered by
+   * a unit test, as `WebFunction` creates no global endpoint to deploy. Signing is
+   * meant for functions with `"iam"` authorization. A public one is signed too, but
+   * gains nothing. CloudFront needs permission to invoke the function.
    * [Read more](/docs/component/aws/router/#protection).
    *
    * @default `false`
@@ -1246,6 +1247,9 @@ export interface RouterArgs {
   transform?: {
     /**
      * Transform the Cache Policy that's attached to each CloudFront behavior.
+     *
+     * Keep `authorization` in the policy's header whitelist. The Router's distribution
+     * is tagged as keeping it, and a `WebFunction` with `router` relies on that tag.
      */
     cachePolicy?: Transform<cloudfront.CachePolicyArgs>;
     /**
