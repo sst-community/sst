@@ -86,6 +86,9 @@ export default function (options: AdapterOptions = {}): Adapter {
         path.join(serverDir, "lambda-handler", "prerendered-file-list.js"),
         `export default ${JSON.stringify(prerenderedFiles)}`
       );
+      if (builder.hasServerInstrumentationFile?.()) {
+        instrument(builder, serverDir);
+      }
       // sst.aws.SvelteKit reads this to pick the handler
       fs.writeFileSync(
         path.join(out, "adapter.json"),
@@ -96,8 +99,35 @@ export default function (options: AdapterOptions = {}): Adapter {
     supports: {
       // The adapter copies the files `read` can open into the function.
       read: () => true,
-      // Wrapping the entrypoint for instrumentation isn't implemented yet.
-      instrumentation: () => false,
+      // Both handlers are wrapped so `instrumentation.server.js` runs first.
+      instrumentation: () => true,
     },
   };
+}
+
+// Makes each handler import `instrumentation.server.js` before the app. Kit
+// moves the handler to `<name>-start.js` and writes a module in its place
+// that imports the instrumentation, then imports the handler with `await
+// import()`. SST bundles that module into one file; esbuild keeps the order.
+function instrument(builder: Builder, serverDir: string) {
+  const handlerDir = path.join(serverDir, "lambda-handler");
+  // SvelteKit 3 sets the app's env (`$app/env/private`) from this module
+  // before the instrumentation runs. SvelteKit 2 has no such step.
+  const initializer =
+    typeof builder.createInstrumentationInitializer === "function"
+      ? builder.createInstrumentationInitializer({
+          outputDirectory: handlerDir,
+          serverDirectory: serverDir,
+        })
+      : undefined;
+  for (const name of ["index", "stream"]) {
+    builder.instrument({
+      entrypoint: path.join(handlerDir, `${name}.js`),
+      instrumentation: path.join(serverDir, "instrumentation.server.js"),
+      start: path.join(handlerDir, `${name}-start.js`),
+      // SvelteKit 2 has no initializer argument and ignores it.
+      initializer: initializer!,
+      module: { exports: ["handler"] },
+    });
+  }
 }

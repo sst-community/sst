@@ -444,6 +444,33 @@ export interface SvelteKitArgs extends SsrSiteArgs {
  *
  * The function URL is then set up for [response streaming](https://docs.aws.amazon.com/lambda/latest/dg/configuration-response-streaming.html).
  * This needs version 3.1.0 or later of the `svelte-kit-sst` adapter. Earlier versions don't have the option.
+ *
+ * #### Instrumentation
+ *
+ * The `svelte-kit-sst` adapter runs [`src/instrumentation.server.ts`](https://svelte.dev/docs/kit/observability)
+ * before the rest of the server code, so it can set up OpenTelemetry. Turn on
+ * `tracing.server` to get SvelteKit's spans, such as `sveltekit.handle.root` and
+ * `sveltekit.load`.
+ *
+ * ```js title="vite.config.ts" {3}
+ * sveltekit({
+ *   adapter: adapter(),
+ *   tracing: { server: true }
+ * })
+ * ```
+ *
+ * In SvelteKit 2, turn on `kit.experimental.instrumentation.server` and
+ * `kit.experimental.tracing.server` in `svelte.config.js`.
+ *
+ * The server function is bundled into one file. Spans from SvelteKit and from
+ * `@opentelemetry/api`, and `fetch` with `@opentelemetry/instrumentation-undici`,
+ * work. Instrumentations that patch modules as they load, like
+ * `@opentelemetry/instrumentation-http` or `@opentelemetry/instrumentation-pg`,
+ * can't patch npm packages or modules the app loads with `import`, because they
+ * are bundled or loaded before the instrumentation runs.
+ *
+ * This needs a `svelte-kit-sst` adapter later than 3.1.0. With 3.1.0 and
+ * earlier, the build fails when the file exists.
  */
 export class SvelteKit extends SsrSite {
   constructor(
