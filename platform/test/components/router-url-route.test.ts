@@ -270,6 +270,8 @@ describe("Router URL route protection", () => {
     "not-a-web.lambda-website.us-east-1.on.aws",
     "lambda-web.us-east-1.on.aws",
     "abc123.lambda-web.on.aws",
+    // more labels than the documented formats have
+    "a.b.c.lambda-web.us-east-1.on.aws",
   ])("does not sign the web-function look-alike hostname %s", async (host) => {
     const router = createRouter("oac");
     router.route("/api", `https://${host}`, { protection: true });

@@ -1724,9 +1724,12 @@ export class WebFunction extends Component implements Link.Linkable {
         ),
       );
 
+      // A classic Function hashes `app-stage-name` for its route, so this one has its
+      // type in it too, and a Function and a WebFunction of the same name don't write
+      // the same KV key.
       const routeNamespace = crypto
         .createHash("md5")
-        .update(`${$app.name}-${$app.stage}-${name}`)
+        .update(`${$app.name}-${$app.stage}-WebFunction-${name}`)
         .digest("hex")
         .substring(0, 4);
 

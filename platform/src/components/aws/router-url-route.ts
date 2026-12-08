@@ -56,7 +56,7 @@ export class RouterUrlRoute extends Component {
         // https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoints.html#web-functions-endpoint-domain
         // https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda-web.html
         const lambdaWebEndpoint =
-          /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.lambda-web\.([a-z0-9-]+)\.on\.aws$/.exec(
+          /^[a-z0-9-]+(?:\.[a-z0-9-]+)?\.lambda-web\.([a-z0-9-]+)\.on\.aws$/.exec(
             u.hostname,
           );
         const isLambdaWebEndpoint = !!lambdaWebEndpoint;

@@ -2405,6 +2405,14 @@ describe("WebFunction", () => {
           },
         });
 
+        // not the namespace that a classic Function of the same name would write
+        expect(namespace).not.toBe(
+          crypto
+            .createHash("md5")
+            .update(`app-test-${name}`)
+            .digest("hex")
+            .substring(0, 4),
+        );
         const update = named(`${name}RoutesUpdate`, "sst:aws:KvRoutesUpdate");
         expect(await resolved(update.inputs.store)).toBe(kvStoreArn);
         expect(await resolved(update.inputs.namespace)).toBe("rtr1");
