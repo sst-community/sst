@@ -36,7 +36,7 @@ var header = strings.Join([]string{
 	"/* tslint:disable */",
 	"/* eslint-disable */",
 	"/* deno-fmt-ignore-file */",
-	"/* biome-ignore-all lint: auto-generated */",
+	"/* biome-ignore-all format lint assist: auto-generated */",
 	"",
 	"",
 }, "\n")
@@ -103,6 +103,11 @@ func Generate(root string, links common.Links, ignore []string) error {
 			content = renderReferenceFile(filepath.ToSlash(rel))
 		}
 
+		// Left alone when nothing changed, as a write is a change to sst dev's
+		// watcher, which deploys again if the config imports the file
+		if existing, err := os.ReadFile(envPath); err == nil && string(existing) == content {
+			continue
+		}
 		if err := os.WriteFile(envPath, []byte(content), 0644); err != nil {
 			continue
 		}

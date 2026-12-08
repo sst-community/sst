@@ -30,8 +30,8 @@ export interface WorkflowArgs
   /**
    * The language runtime for the workflow.
    *
-   * AWS Lambda durable functions currently support `"nodejs22.x"`, `"nodejs24.x"`, and
-   * `"python3.13"`.
+   * AWS Lambda durable functions currently support `"nodejs22.x"`,
+   * `"nodejs24.x"`, `"nodejs26.x"`, and `"python3.13"`.
    *
    * @default `"nodejs24.x"`
    * @example
@@ -41,7 +41,7 @@ export interface WorkflowArgs
    * }
    * ```
    */
-  runtime?: Input<"nodejs22.x" | "nodejs24.x" | "python3.13">;
+  runtime?: Input<"nodejs22.x" | "nodejs24.x" | "nodejs26.x" | "python3.13">;
   /**
    * Number of days to retain the workflow execution state.
    *
@@ -159,7 +159,7 @@ export interface WorkflowArgs
  *     return { id: "user_123", email: "alice@example.com" };
  *   });
  *
- *   await ctx.wait("pause-before-email", "1 minute");
+ *   await ctx.wait("pause-before-email", { minutes: 1 });
  *
  *   return ctx.step("send-email", async () => {
  *     return { sent: true, userId: user.id };

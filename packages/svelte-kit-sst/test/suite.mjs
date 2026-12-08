@@ -20,7 +20,7 @@ function run(cmd, args, cwd, env = {}) {
 }
 
 // Options mirror pkg/runtime/node/build.go in sst-community/sst.
-async function bundle(entry, outfile) {
+export async function bundle(entry, outfile) {
 	await build({
 		entryPoints: [entry],
 		outfile,
@@ -63,11 +63,10 @@ function v2(rawPath, { method = 'GET', query = '', headers = {}, cookies, body, 
  * @param {string} options.name label for the report, e.g. "SvelteKit 3"
  * @param {string} options.fixtureDir folder name under test/
  * @param {string} options.configFile file in the fixture that imports the adapter
- * @param {string} options.alias import alias for src/lib: "#lib" (Kit 3) or "$lib" (Kit 2)
  * @param {RegExp} options.manifestFields matches the fields sst.aws.SvelteKit reads
  * @param {boolean} options.polyfills whether the server installs Kit 2's Node polyfills
  */
-export function defineSuite({ name, fixtureDir, configFile, alias, manifestFields, polyfills }) {
+export function defineSuite({ name, fixtureDir, configFile, manifestFields, polyfills }) {
 const fixture = path.join(root, 'test', fixtureDir);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'svelte-kit-sst-'));
 
@@ -97,6 +96,10 @@ before(async () => {
 	// SST copies the prerendered folder next to the bundle, and runs from there.
 	prerenderedDir = path.join(tmp, 'prerendered');
 	fs.cpSync(path.join(output, 'prerendered'), prerenderedDir, { recursive: true });
+	// sst.aws.SvelteKit copies server-assets the same way, when the folder exists.
+	if (fs.existsSync(path.join(output, 'server-assets'))) {
+		fs.cpSync(path.join(output, 'server-assets'), path.join(tmp, 'server-assets'), { recursive: true });
+	}
 	process.chdir(tmp);
 	process.env.FIXTURE_VALUE = 'from-lambda-env';
 	({ handler } = await import(bundled));
@@ -142,6 +145,37 @@ describe('output layout (what sst.aws.SvelteKit relies on)', () => {
 		} else {
 			assert.doesNotMatch(src, /node\/polyfills/);
 		}
+	});
+});
+
+/** The fixture's files that /api/read returns, by the `file` query value. */
+const readSource = (file) => fs.readFileSync(path.join(fixture, 'src/lib/assets', file === 'png' ? 'read-pixel.png' : 'read-data.txt'));
+
+describe('read from $app/server', () => {
+	it('copies the files a route can read into server-assets, byte for byte', () => {
+		const dir = path.join(output, 'server-assets', '_app', 'immutable', 'assets');
+		const files = fs.readdirSync(dir).sort();
+		assert.equal(files.length, 2, files.join(', '));
+		assert.match(files[0], /^read-data\..+\.txt$/);
+		assert.match(files[1], /^read-pixel\..+\.png$/);
+		assert.deepEqual(fs.readFileSync(path.join(dir, files[0])), readSource('text'));
+		assert.deepEqual(fs.readFileSync(path.join(dir, files[1])), readSource('png'));
+	});
+
+	it('returns a text file a route reads', async () => {
+		const r = await handler(v2('/api/read'));
+		assert.equal(r.statusCode, 200);
+		assert.match(r.headers['content-type'], /^text\/plain/);
+		assert.equal(r.isBase64Encoded, false);
+		assert.deepEqual(Buffer.from(r.body, 'utf8'), readSource('text'));
+	});
+
+	it('returns a binary file a route reads as base64, byte for byte', async () => {
+		const r = await handler(v2('/api/read', { query: 'file=png' }));
+		assert.equal(r.statusCode, 200);
+		assert.equal(r.headers['content-type'], 'image/png');
+		assert.equal(r.isBase64Encoded, true);
+		assert.deepEqual(Buffer.from(r.body, 'base64'), readSource('png'));
 	});
 });
 
@@ -263,6 +297,31 @@ describe('requests', () => {
 		const r = await handler(v2('/go'));
 		assert.equal(r.statusCode, 302);
 		assert.equal(r.headers.location, '/ssr?name=redirected');
+	});
+
+	it('answers a revalidation of a server-rendered page with 304 and no body', async () => {
+		const ssr = (headers = {}) => handler(v2('/ssr', { query: 'name=Ada', cookies: ['visits=4'], headers: { accept: 'text/html', ...headers } }));
+		const first = await ssr();
+		assert.equal(first.statusCode, 200);
+		const etag = first.headers.etag;
+		assert.match(etag ?? '', /^"[^"]+"$/);
+		for (const ifNoneMatch of [etag, `W/${etag}`]) {
+			const r = await ssr({ 'if-none-match': ifNoneMatch });
+			assert.equal(r.statusCode, 304, ifNoneMatch);
+			assert.equal(r.body, '');
+			assert.equal(r.headers.etag, etag);
+			assert.ok(r.cookies.some((c) => c.startsWith('visits=5')), JSON.stringify(r.cookies));
+		}
+	});
+
+	it('sends Vary: Accept from a route with both a page and an endpoint', async () => {
+		const page = await handler(v2('/negotiate', { headers: { accept: 'text/html' } }));
+		assert.equal(page.statusCode, 200);
+		assert.match(page.body, /negotiate page/);
+		assert.match(page.headers.vary ?? '', /\baccept\b/i);
+		const json = await handler(v2('/negotiate', { headers: { accept: 'application/json' } }));
+		assert.deepEqual(JSON.parse(json.body), { from: 'endpoint' });
+		assert.match(json.headers.vary ?? '', /\baccept\b/i);
 	});
 
 	it('returns 500 when a route throws', async () => {
@@ -437,6 +496,40 @@ describe('streaming', () => {
 		assert.ok(r.maxQueued < 512 * 1024, `up to ${r.maxQueued} bytes were queued at once`);
 	});
 
+	it('streams a text and a binary file a route reads, byte for byte', async () => {
+		const t = await stream(v2('/api/read'));
+		assert.equal(t.statusCode, 200);
+		assert.match(t.headers['content-type'], /^text\/plain/);
+		assert.deepEqual(t.bytes, readSource('text'));
+		const p = await stream(v2('/api/read', { query: 'file=png' }));
+		assert.equal(p.statusCode, 200);
+		assert.equal(p.headers['content-type'], 'image/png');
+		assert.deepEqual(p.bytes, readSource('png'));
+	});
+
+	it('answers a revalidation of a server-rendered page with 304 and no body bytes', async () => {
+		const ssr = (headers = {}) => stream(v2('/ssr', { query: 'name=Ada', cookies: ['visits=4'], headers: { accept: 'text/html', ...headers } }));
+		const first = await ssr();
+		assert.equal(first.statusCode, 200);
+		const etag = first.headers.etag;
+		assert.match(etag ?? '', /^"[^"]+"$/);
+		const r = await ssr({ 'if-none-match': etag });
+		assert.equal(r.statusCode, 304);
+		assert.equal(r.headers.etag, etag);
+		assert.equal(r.wrote, true, 'nothing was written, so Lambda would not send the headers');
+		assert.equal(r.bytes.length, 0);
+		assert.ok(r.cookies.some((c) => c.startsWith('visits=5')), JSON.stringify(r.cookies));
+	});
+
+	it('sends Vary: Accept from a route with both a page and an endpoint', async () => {
+		const page = await stream(v2('/negotiate', { headers: { accept: 'text/html' } }));
+		assert.match(page.body, /negotiate page/);
+		assert.match(page.headers.vary ?? '', /\baccept\b/i);
+		const json = await stream(v2('/negotiate', { headers: { accept: 'application/json' } }));
+		assert.deepEqual(JSON.parse(json.body), { from: 'endpoint' });
+		assert.match(json.headers.vary ?? '', /\baccept\b/i);
+	});
+
 	it('returns a redirect with its Location header', async () => {
 		const r = await stream(v2('/go'));
 		assert.equal(r.statusCode, 302);
@@ -467,19 +560,109 @@ describe('adapter options', () => {
 });
 
 describe('adapter.supports', () => {
-	it('fails the build with a clear message when a route uses `read`', () => {
-		const copy = path.join(tmp, 'read-fixture');
+	it('writes no server-assets folder when no server code imports a file', () => {
+		const copy = path.join(tmp, 'no-read-fixture');
 		fs.cpSync(fixture, copy, { recursive: true, filter: (s) => !/[\\/](\.svelte-kit|node_modules)([\\/]|$)/.test(s) });
 		fs.symlinkSync(path.join(fixture, 'node_modules'), path.join(copy, 'node_modules'));
 		fs.writeFileSync(path.join(copy, configFile), fs.readFileSync(path.join(copy, configFile), 'utf8').replace('../../dist/index.js', path.join(root, 'dist', 'index.js')));
-		fs.mkdirSync(path.join(copy, 'src/routes/uses-read'), { recursive: true });
-		fs.writeFileSync(
-			path.join(copy, 'src/routes/uses-read/+server.ts'),
-			`import { read } from '$app/server';\nimport logo from '${alias}/assets/favicon.svg';\nexport const GET = () => read(logo);\n`
-		);
+		fs.rmSync(path.join(copy, 'src/routes/api/read'), { recursive: true });
 		const b = run('npx', ['vite', 'build'], copy);
-		assert.notEqual(b.status, 0, 'expected the build to fail');
-		assert.match(b.out, /doesn't support `read`/);
+		assert.equal(b.status, 0, b.out);
+		const out = path.join(copy, '.svelte-kit', 'svelte-kit-sst');
+		assert.ok(fs.existsSync(path.join(out, 'server', 'lambda-handler', 'index.js')));
+		assert.equal(fs.existsSync(path.join(out, 'server-assets')), false);
+	});
+
+	it('reads a file under paths.base, byte for byte', async () => {
+		// SvelteKit strips the base path before it calls the adapter's read, so
+		// the file is found in server-assets without it.
+		const copy = path.join(tmp, 'base-fixture');
+		fs.cpSync(fixture, copy, { recursive: true, filter: (s) => !/[\\/](\.svelte-kit|node_modules)([\\/]|$)/.test(s) });
+		fs.symlinkSync(path.join(fixture, 'node_modules'), path.join(copy, 'node_modules'));
+		const config = fs.readFileSync(path.join(copy, configFile), 'utf8')
+			.replace('../../dist/index.js', path.join(root, 'dist', 'index.js'))
+			.replace('adapter: adapter()', "adapter: adapter(), paths: { base: '/base' }");
+		assert.match(config, /base: '\/base'/);
+		fs.writeFileSync(path.join(copy, configFile), config);
+		const b = run('npx', ['vite', 'build'], copy);
+		assert.equal(b.status, 0, b.out);
+
+		const out = path.join(copy, '.svelte-kit', 'svelte-kit-sst');
+		const dir = path.join(tmp, 'base-run');
+		fs.mkdirSync(dir);
+		await bundle(path.join(out, 'server', 'lambda-handler', 'index.js'), path.join(dir, 'index.mjs'));
+		fs.cpSync(path.join(out, 'server-assets'), path.join(dir, 'server-assets'), { recursive: true });
+		process.chdir(dir);
+		try {
+			const { handler: baseHandler } = await import(path.join(dir, 'index.mjs'));
+			const t = await baseHandler(v2('/base/api/read'));
+			assert.equal(t.statusCode, 200, t.body);
+			assert.deepEqual(Buffer.from(t.body), readSource('text'));
+			const p = await baseHandler(v2('/base/api/read', { query: 'file=png' }));
+			assert.equal(p.statusCode, 200);
+			assert.equal(p.isBase64Encoded, true);
+			assert.deepEqual(Buffer.from(p.body, 'base64'), readSource('png'));
+		} finally {
+			process.chdir(tmp);
+		}
+	});
+});
+
+describe('instrumentation.server', () => {
+	it('leaves the handlers alone when the app has no instrumentation file', () => {
+		const dir = path.join(output, 'server', 'lambda-handler');
+		assert.equal(fs.existsSync(path.join(dir, 'index-start.js')), false);
+		assert.equal(fs.existsSync(path.join(dir, 'stream-start.js')), false);
+		assert.match(fs.readFileSync(path.join(dir, 'index.js'), 'utf8'), /export async function handler/);
+	});
+
+	it('runs instrumentation.server before the app code in the bundled handlers', async () => {
+		const copy = path.join(tmp, 'instrumentation-fixture');
+		fs.cpSync(fixture, copy, { recursive: true, filter: (s) => !/[\\/](\.svelte-kit|node_modules)([\\/]|$)/.test(s) });
+		fs.symlinkSync(path.join(fixture, 'node_modules'), path.join(copy, 'node_modules'));
+		let config = fs.readFileSync(path.join(copy, configFile), 'utf8').replace('../../dist/index.js', path.join(root, 'dist', 'index.js'));
+		// SvelteKit 2 only builds the file behind this flag. SvelteKit 3 always does.
+		if (configFile === 'svelte.config.js') config = config.replace('adapter()', 'adapter(),\n\t\texperimental: { instrumentation: { server: true } }');
+		fs.writeFileSync(path.join(copy, configFile), config);
+		fs.writeFileSync(path.join(copy, 'src/instrumentation.server.ts'), `(globalThis as any).__order = ['instrumentation'];\n`);
+		fs.writeFileSync(path.join(copy, 'src/hooks.server.ts'), `(globalThis as any).__order?.push('hooks') ?? ((globalThis as any).__order = ['hooks']);\n`);
+		const b = run('npx', ['vite', 'build'], copy);
+		assert.equal(b.status, 0, b.out);
+		const dir = path.join(copy, '.svelte-kit', 'svelte-kit-sst', 'server', 'lambda-handler');
+		for (const name of ['index', 'stream']) {
+			const out = path.join(tmp, `instrumented-${name}.mjs`);
+			await bundle(path.join(dir, `${name}.js`), out);
+			// A new process, so the order is not mixed with the handlers loaded above.
+			const code = [
+				`globalThis.awslambda = { streamifyResponse: (fn) => fn };`,
+				`const { handler } = await import(${JSON.stringify(pathToFileURL(out).href)});`,
+				`console.log(JSON.stringify({ order: globalThis.__order, handler: typeof handler }));`
+			].join('\n');
+			const r = run(process.execPath, ['--input-type=module', '-e', code], tmp);
+			assert.equal(r.status, 0, r.out);
+			assert.deepEqual(JSON.parse(r.stdout.trim().split('\n').pop()), { order: ['instrumentation', 'hooks'], handler: 'function' }, name);
+		}
+	});
+
+	it('still serves read from $app/server when the handlers are instrumented', async () => {
+		const copy = path.join(tmp, 'instrumentation-fixture');
+		const out = path.join(copy, '.svelte-kit', 'svelte-kit-sst');
+		const dir = path.join(tmp, 'instrumented-read');
+		fs.mkdirSync(dir);
+		await bundle(path.join(out, 'server', 'lambda-handler', 'index.js'), path.join(dir, 'index.mjs'));
+		fs.cpSync(path.join(out, 'server-assets'), path.join(dir, 'server-assets'), { recursive: true });
+		const event = JSON.stringify(v2('/api/read', { query: 'file=png' }));
+		const code = [
+			`const { handler } = await import(${JSON.stringify(pathToFileURL(path.join(dir, 'index.mjs')).href)});`,
+			`const r = await handler(${event});`,
+			`console.log(JSON.stringify({ status: r.statusCode, body: r.body, b64: r.isBase64Encoded }));`
+		].join('\n');
+		const r = run(process.execPath, ['--input-type=module', '-e', code], dir);
+		assert.equal(r.status, 0, r.out);
+		const res = JSON.parse(r.stdout.trim().split('\n').pop());
+		assert.equal(res.status, 200);
+		assert.equal(res.b64, true);
+		assert.deepEqual(Buffer.from(res.body, 'base64'), readSource('png'));
 	});
 });
 });

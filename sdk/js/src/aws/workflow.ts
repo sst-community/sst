@@ -215,7 +215,7 @@ export namespace workflow {
    *       return { id: "user_123", email: "alice@example.com" };
    *     });
    *
-   *     await ctx.wait("pause-before-email", "1 minute");
+   *     await ctx.wait("pause-before-email", { minutes: 1 });
    *
    *     return ctx.step("send-email", async () => {
    *       return { sent: true, userId: user.id };

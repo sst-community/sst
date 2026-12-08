@@ -236,12 +236,42 @@ export abstract class State {
       );
 
     this._nextState = state;
-    state._prevState = this;
+    if (!this.comesAfter(state)) state._prevState = this;
     return state;
   }
 
   protected addChoiceBranch(state: State) {
-    state._choiceState = this;
+    if (!this.comesAfter(state)) state._choiceState = this;
+  }
+
+  /**
+   * Whether the given state is this state or comes before it, following the links
+   * back to earlier states that `getRoot()` follows. A transition to such a state
+   * is a loop, and it adds no link back: the state already has its place in the
+   * chain, and a link back would make `getRoot()` go round the loop forever.
+   */
+  private comesAfter(state: State) {
+    for (
+      let s: State | undefined = this;
+      s;
+      s = s._prevState ?? s._parentGraphState ?? s._choiceState
+    )
+      if (s === state) return true;
+    return false;
+  }
+
+  /**
+   * Point every state in `ends` to the given `state`, and link `state` back to this
+   * state as its previous state, as `next` does, unless `state` already comes
+   * before this state (a loop). The chain continues from this
+   * state, so both `getRoot()` and `getHead()` walk up to it. `addChoiceBranch` is
+   * not enough here: `getHead()` doesn't follow it, so a `Parallel` branch or a
+   * `Map` processor would start at `state` instead of this state.
+   */
+  protected addNextToEnds<T extends State>(ends: State[], state: T): T {
+    ends.forEach((end) => (end._nextState = state));
+    if (!this.comesAfter(state)) state._prevState = this;
+    return state;
   }
 
   protected addRetry(args?: RetryArgs) {
@@ -294,10 +324,27 @@ export abstract class State {
   }
 
   /**
+   * The last states of the chain that starts here, that can take a next state.
+   * `Succeed` and `Fail` states have none. A state reached twice is counted once.
+   * @internal
+   */
+  public getEnds(seen: Set<State> = new Set()): State[] {
+    if (seen.has(this)) return [];
+    seen.add(this);
+    if (this._nextState) return this._nextState.getEnds(seen);
+    return "next" in this ? [this] : [];
+  }
+
+  /**
    * Assert that the state name is unique.
    * @internal
    */
-  public assertStateNameUnique(states: Map<string, State> = new Map()) {
+  public assertStateNameUnique(
+    states: Map<string, State> = new Map(),
+    path: State[] = [],
+  ) {
+    if (path.includes(this)) return;
+    const inner: State[] = [...path, this];
     const existing = states.get(this.name);
     if (existing && existing !== this)
       throw new Error(
@@ -306,9 +353,9 @@ export abstract class State {
 
     states.set(this.name, this);
 
-    this._nextState?.assertStateNameUnique(states);
-    this._catches?.forEach((c) => c.next.assertStateNameUnique(states));
-    this._childGraphStates.forEach((c) => c.assertStateNameUnique(states));
+    this._nextState?.assertStateNameUnique(states, inner);
+    this._catches?.forEach((c) => c.next.assertStateNameUnique(states, inner));
+    this._childGraphStates.forEach((c) => c.assertStateNameUnique(states, inner));
   }
 
   /**
@@ -318,7 +365,10 @@ export abstract class State {
   public assertStateNotReused(
     states: Map<State, string> = new Map(),
     graphId: string = "main",
+    path: State[] = [],
   ) {
+    if (path.includes(this)) return;
+    const inner: State[] = [...path, this];
     const existing = states.get(this);
     if (existing && existing !== graphId)
       throw new Error(
@@ -327,38 +377,50 @@ export abstract class State {
 
     states.set(this, graphId);
 
-    this._nextState?.assertStateNotReused(states, graphId);
-    this._catches?.forEach((c) => c.next.assertStateNotReused(states, graphId));
+    this._nextState?.assertStateNotReused(states, graphId, inner);
+    this._catches?.forEach((c) =>
+      c.next.assertStateNotReused(states, graphId, inner),
+    );
     this._childGraphStates.forEach((c) => {
       const childGraphId = randomBytes(16).toString("hex");
-      c.assertStateNotReused(states, childGraphId);
+      c.assertStateNotReused(states, childGraphId, inner);
     });
   }
 
   /**
    * Get the permissions required for the state. The `opts` are the ones of the
    * `StepFunctions` component, for the permissions that depend on its provider.
+   * The `path` is the states the walk is in. A loop back to one of them stops
+   * there, as that state is already walked.
    * @internal
    */
   public getPermissions(
     opts?: ComponentResourceOptions,
+    path: State[] = [],
   ): FunctionPermissionArgs[] {
+    if (path.includes(this)) return [];
+    const inner: State[] = [...path, this];
     return [
-      ...(this._nextState?.getPermissions(opts) || []),
-      ...(this._catches || []).flatMap((c) => c.next.getPermissions(opts)),
+      ...(this._nextState?.getPermissions(opts, inner) || []),
+      ...(this._catches || []).flatMap((c) =>
+        c.next.getPermissions(opts, inner),
+      ),
     ];
   }
 
   /**
-   * Serialize the state into JSON state definition.
+   * Serialize the state into JSON state definition. As in `getPermissions`, a
+   * loop back to a state of the `path` stops there.
    * @internal
    */
-  public serialize(): Record<string, any> {
+  public serialize(path: State[] = []): Record<string, any> {
+    if (path.includes(this)) return {};
+    const inner: State[] = [...path, this];
     return {
       [this.name]: this.toJSON(),
-      ...this._nextState?.serialize(),
+      ...this._nextState?.serialize(inner),
       ...this._catches?.reduce(
-        (acc, c) => ({ ...acc, ...c.next.serialize() }),
+        (acc, c) => ({ ...acc, ...c.next.serialize(inner) }),
         {},
       ),
     };

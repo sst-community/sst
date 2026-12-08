@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/sst/sst/v3/internal/fs"
@@ -47,6 +48,7 @@ type CargoToml struct {
 func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtime.BuildOutput, error) {
 	r.mut.Lock()
 	defer r.mut.Unlock()
+	start := time.Now()
 	var properties Properties
 	json.Unmarshal(input.Properties, &properties)
 
@@ -148,6 +150,7 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 	return &runtime.BuildOutput{
 		Handler:    "bootstrap",
 		Sourcemaps: []string{},
+		Duration:   time.Since(start),
 		Errors:     []string{},
 		Out:        root,
 	}, nil

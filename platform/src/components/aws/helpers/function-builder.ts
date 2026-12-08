@@ -47,7 +47,19 @@ export function functionBuilder(
     };
   }
 
-  return output(definition).apply((definition) => {
+  // What was passed decides what to do, not the values inside it. Waiting on
+  // those as well would leave the function out of a preview whenever an arg is
+  // only known on deploy, like the ARN of a layer being replaced, and `sst diff`
+  // would show the function as deleted. The function is still created in an
+  // `apply`, so a global `$transform` that comes after the component applies
+  // to it, as before.
+  if (Output.isInstance(definition) || definition instanceof Promise)
+    return output(definition).apply(create);
+  return output(undefined).apply(() => create(definition));
+
+  function create(
+    definition: string | Workflow | Function | FunctionArgs | FunctionArn,
+  ) {
     if (definition instanceof Workflow) {
       return buildResult(definition.getFunction());
     }
@@ -129,5 +141,5 @@ export function functionBuilder(
       return buildResult(fn);
     }
     throw new Error(`Invalid function definition for the "${name}" Function`);
-  });
+  }
 }

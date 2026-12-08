@@ -1123,6 +1123,308 @@ describe("WebFunction", () => {
     ).toBe(false);
   });
 
+  // #309: a web function's linked grants could only go inline, and a role's
+  // inline policies are limited to 10,240 characters.
+  describe("linkPermissions", () => {
+    let Linkable: typeof import("../../src/components/linkable").Linkable;
+    // the URNs each resource was registered as depending on
+    const dependencies = new Map<string, string[]>();
+    const monitor = pulumi.runtime.getMonitor() as any;
+    const register = monitor.registerResource;
+    beforeAll(async () => {
+      Linkable = (await import("../../src/components/linkable")).Linkable;
+      monitor.registerResource = (request: any, callback: any) => {
+        dependencies.set(request.getName(), request.getDependenciesList());
+        return register.call(monitor, request, callback);
+      };
+    });
+    afterAll(() => {
+      monitor.registerResource = register;
+    });
+
+    function linked(name: string, resources = [`arn:aws:s3:::${name}/*`]) {
+      return new Linkable(name, {
+        properties: { name },
+        include: [
+          { type: "aws.permission", actions: ["s3:GetObject"], resources },
+        ],
+      });
+    }
+    const roleOf = async (name: string) => {
+      const role = named(`${name}Role`, "aws:iam/role:Role").inputs;
+      return {
+        managedPolicyArns: role.managedPolicyArns as string[] | undefined,
+        inline: (await resolved(role.inlinePolicies[0].policy)) as string,
+      };
+    };
+    const statementsOf = (policy: string) => JSON.parse(policy).Statement;
+    const policiesOf = (name: string) =>
+      ofType("aws:iam/policy:Policy").filter((policy) =>
+        policy.name.startsWith(`${name}Link`),
+      );
+    const attachmentsOf = (name: string) =>
+      Promise.all(
+        ofType("aws:iam/rolePolicyAttachment:RolePolicyAttachment")
+          .filter((attachment) => attachment.name.startsWith(`${name}Link`))
+          .map(async (attachment) => ({
+            role: await resolved(attachment.inputs.role),
+            policyArn: await resolved(attachment.inputs.policyArn),
+          })),
+      );
+    const arn = (name: string) =>
+      `arn:aws:test:us-east-1:111111111111:${name}`;
+
+    it("moves the grants of a managed group into a policy attached to the role", async () => {
+      const files = linked("ManagedFiles");
+      const other = linked("ManagedOther");
+      const fn = new WebFunction("Managed", {
+        entrypoint: "index.mjs",
+        bundle: out,
+        link: [files, other],
+        linkPermissions: { managed: { Storage: [files] } },
+        permissions: [
+          {
+            actions: ["ses:SendEmail"],
+            resources: [
+              "arn:aws:ses:us-east-1:111111111111:identity/example.com",
+            ],
+          },
+        ],
+      });
+      await resolved(fn.url);
+
+      const policies = policiesOf("Managed");
+      expect(policies.map((policy) => policy.name)).toEqual([
+        "ManagedLinkStoragePolicy",
+      ]);
+      expect(statementsOf(policies[0].inputs.policy)).toEqual([
+        {
+          Effect: "Allow",
+          Action: ["s3:GetObject"],
+          Resource: ["arn:aws:s3:::ManagedFiles/*"],
+        },
+      ]);
+
+      expect(await attachmentsOf("Managed")).toEqual([
+        {
+          role: await resolved(fn.nodes.role.name),
+          policyArn: arn("ManagedLinkStoragePolicy"),
+        },
+      ]);
+      const role = await roleOf("Managed");
+      // attached one by one, so the role leaves other attachments alone (#312)
+      expect(role.managedPolicyArns).toBeUndefined();
+      const inline = statementsOf(role.inline);
+      expect(inline.map((item: any) => item.Action)).toEqual([
+        ["ses:SendEmail"],
+        ["s3:GetObject"],
+        ["logs:CreateLogStream", "logs:PutLogEvents"],
+      ]);
+      expect(inline[1].Resource).toEqual(["arn:aws:s3:::ManagedOther/*"]);
+      // a managed group's resources are still linked
+      expect(await linkedResources("Managed")).toMatchObject({
+        ManagedFiles: { name: "ManagedFiles" },
+        ManagedOther: { name: "ManagedOther" },
+      });
+    });
+
+    // Pulumi deletes dependents first. Each attachment must depend on its
+    // policy, or opting out and `sst remove` fail with DeleteConflict. The
+    // revision waits for the attachments, so it never serves without them.
+    it("detaches each managed policy before deleting it, and deploys the revision after", async () => {
+      const files = linked("RemoveFiles");
+      const jobs = linked("RemoveJobs");
+      const fn = new WebFunction("Remove", {
+        entrypoint: "index.mjs",
+        bundle: out,
+        link: [files, jobs],
+        linkPermissions: { managed: { Storage: [files], Jobs: [jobs] } },
+      });
+      await resolved(fn.url);
+      for (const group of ["Storage", "Jobs"]) {
+        const attachment = dependencies.get(
+          `RemoveLink${group}PolicyAttachment`,
+        );
+        expect(attachment).toBeDefined();
+        expect(attachment).toContainEqual(
+          expect.stringMatching(new RegExp(`::RemoveLink${group}Policy$`)),
+        );
+      }
+      const revision = dependencies.get("RemoveRevision");
+      expect(revision).toBeDefined();
+      expect(revision).toContainEqual(
+        expect.stringContaining("::RemoveLinkStoragePolicyAttachment"),
+      );
+      expect(revision).toContainEqual(
+        expect.stringContaining("::RemoveLinkJobsPolicyAttachment"),
+      );
+    });
+
+    it("keeps every grant inline and leaves the role's managed policies alone without it", async () => {
+      const files = linked("DefaultFiles");
+      const fn = new WebFunction("Default", {
+        entrypoint: "index.mjs",
+        bundle: out,
+        link: [files],
+      });
+      await resolved(fn.url);
+      expect(policiesOf("Default")).toEqual([]);
+      expect(await attachmentsOf("Default")).toEqual([]);
+      const role = await roleOf("Default");
+      // Unset, as before linkPermissions: a role that sets the list detaches a
+      // policy the app attached to it some other way (#312).
+      expect(role.managedPolicyArns).toBeUndefined();
+      expect(
+        statementsOf(role.inline).map((item: any) => item.Resource),
+      ).toContainEqual(["arn:aws:s3:::DefaultFiles/*"]);
+    });
+
+    it("keeps the managed grants inline as well with retainInline", async () => {
+      const files = linked("RetainFiles");
+      const fn = new WebFunction("Retain", {
+        entrypoint: "index.mjs",
+        bundle: out,
+        link: [files],
+        linkPermissions: {
+          managed: { Storage: [files] },
+          retainInline: true,
+        },
+      });
+      await resolved(fn.url);
+      expect(await attachmentsOf("Retain")).toEqual([
+        {
+          role: await resolved(fn.nodes.role.name),
+          policyArn: arn("RetainLinkStoragePolicy"),
+        },
+      ]);
+      const role = await roleOf("Retain");
+      expect(
+        statementsOf(role.inline).map((item: any) => item.Resource),
+      ).toContainEqual(["arn:aws:s3:::RetainFiles/*"]);
+    });
+
+    it("attaches the managed policies to the role sst dev runs the local server with", async () => {
+      // @ts-ignore
+      global.$dev = true;
+      const files = linked("LocalFiles");
+      const fn = new WebFunction("LocalManaged", {
+        entrypoint: "src/server.ts",
+        link: [files],
+        linkPermissions: { managed: { Storage: [files] } },
+      });
+      await resolved(fn.nodes.role.arn);
+      // nothing returned depends on it, so wait for it to be registered
+      await vi.waitFor(() =>
+        expect(dependencies.has("LocalManagedDev")).toBe(true),
+      );
+      expect(await attachmentsOf("LocalManaged")).toEqual([
+        {
+          role: await resolved(fn.nodes.role.name),
+          policyArn: arn("LocalManagedLinkStoragePolicy"),
+        },
+      ]);
+      const role = await roleOf("LocalManaged");
+      expect(role.inline).not.toContain("arn:aws:s3:::LocalFiles/*");
+      // the local server doesn't start before the policy is attached
+      const dev = dependencies.get("LocalManagedDev");
+      expect(dev).toBeDefined();
+      expect(dev).toContainEqual(
+        expect.stringContaining("::LocalManagedLinkStoragePolicyAttachment"),
+      );
+    });
+
+    // A role that sets managedPolicyArns detaches every policy not listed,
+    // the link policies included, and the function would lose their grants.
+    it("refuses managedPolicyArns in transform.role", () => {
+      const files = linked("TransformFiles");
+      const xray = "arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess";
+      expect(
+        () =>
+          new WebFunction("TransformObject", {
+            entrypoint: "index.mjs",
+            bundle: out,
+            link: [files],
+            linkPermissions: { managed: { Storage: [files] } },
+            transform: { role: { managedPolicyArns: [xray] } },
+          }),
+      ).toThrow(/can't set "managedPolicyArns" in "transform.role"/);
+      expect(
+        () =>
+          new WebFunction("TransformCallback", {
+            entrypoint: "index.mjs",
+            bundle: out,
+            link: [files],
+            linkPermissions: { managed: { Storage: [files] } },
+            transform: {
+              role: (args) => {
+                args.managedPolicyArns = [xray];
+              },
+            },
+          }),
+      ).toThrow(/can't set "managedPolicyArns" in "transform.role"/);
+    });
+
+    // The shape of #309: four queues and other links put the inline policy
+    // over IAM's limit, and managed groups bring it under.
+    it("brings an inline policy over IAM's limit under it", async () => {
+      const queues = Array.from(
+        { length: 4 },
+        (_, i) =>
+          new Linkable(`LimitQueue${i}`, {
+            properties: { url: `https://sqs.example.com/${i}` },
+            include: [
+              {
+                type: "aws.permission",
+                actions: [
+                  "sqs:SendMessage",
+                  "sqs:ReceiveMessage",
+                  "sqs:DeleteMessage",
+                  "sqs:GetQueueAttributes",
+                  "sqs:GetQueueUrl",
+                  "sqs:ChangeMessageVisibility",
+                ],
+                resources: Array.from(
+                  { length: 36 },
+                  (_, j) =>
+                    `arn:aws:sqs:ca-central-1:111111111111:app-stage-PlatformJobsQueue${i}Shard${j}`,
+                ),
+              },
+            ],
+          }),
+      );
+      const secrets = Array.from({ length: 6 }, (_, i) =>
+        linked(`LimitSecret${i}`, [
+          `arn:aws:ssm:ca-central-1:111111111111:parameter/sst/app/stage/Secret/LimitSecret${i}/value`,
+        ]),
+      );
+      const link = [...queues, ...secrets];
+      const size = (policy: string) =>
+        JSON.stringify(JSON.parse(policy)).length;
+
+      const over = new WebFunction("OverLimit", {
+        entrypoint: "index.mjs",
+        bundle: out,
+        link,
+      });
+      await resolved(over.url);
+      expect(size((await roleOf("OverLimit")).inline)).toBeGreaterThan(10240);
+
+      const under = new WebFunction("UnderLimit", {
+        entrypoint: "index.mjs",
+        bundle: out,
+        link,
+        linkPermissions: {
+          managed: Object.fromEntries(
+            queues.map((queue, i) => [`Jobs${i}`, [queue]]),
+          ),
+        },
+      });
+      await resolved(under.url);
+      expect(size((await roleOf("UnderLimit")).inline)).toBeLessThan(10240);
+      expect(policiesOf("UnderLimit")).toHaveLength(4);
+    });
+  });
+
   it("encrypts large linked values outside environment limits and isolates shared prebuilt bundles", async () => {
     const sensitive = "linked-secret-value-".repeat(3000);
     const linked = (name: string, value: string) => ({

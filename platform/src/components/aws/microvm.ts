@@ -659,9 +659,17 @@ export class MicroVm extends Component implements Link.Linkable {
           archive.finalize();
         });
 
+        // Hashed through a Uint8Array view of the same bytes, as in Function
+        const zipBytes = await fs.promises.readFile(zipPath);
         const hash = crypto
           .createHash("sha256")
-          .update(await fs.promises.readFile(zipPath))
+          .update(
+            new Uint8Array(
+              zipBytes.buffer,
+              zipBytes.byteOffset,
+              zipBytes.byteLength,
+            ),
+          )
           .digest("hex");
         return { path: zipPath, hash };
       });

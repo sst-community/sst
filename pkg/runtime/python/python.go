@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/process"
@@ -75,6 +76,7 @@ func (r *PythonRuntime) Build(ctx context.Context, input *runtime.BuildInput) (*
 
 	r.concurrency.Acquire(ctx, 1)
 	defer r.concurrency.Release(1)
+	start := time.Now()
 
 	_, err := resolveHandler(path.ResolveRootDir(input.CfgPath), input.Handler)
 	if err != nil {
@@ -85,6 +87,7 @@ func (r *PythonRuntime) Build(ctx context.Context, input *runtime.BuildInput) (*
 	if err != nil {
 		return nil, err
 	}
+	result.Duration = time.Since(start)
 
 	return result, nil
 }

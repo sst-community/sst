@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/sst/sst/v3/pkg/project/common"
 	"github.com/sst/sst/v3/pkg/types/typescript"
@@ -384,4 +385,53 @@ func indexOf(s, substr string) int {
 		}
 	}
 	return -1
+}
+
+// A write is a change to sst dev's watcher, so an app whose config imports the
+// file would deploy again after each deploy.
+func TestGenerateLeavesUnchangedFiles(t *testing.T) {
+	dir := setupProject(t, map[string]string{})
+	sub := filepath.Join(dir, "packages", "api")
+	require.NoError(t, os.MkdirAll(sub, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "package.json"), []byte("{}"), 0644))
+	files := []string{filepath.Join(dir, "sst-env.d.ts"), filepath.Join(sub, "sst-env.d.ts")}
+	links := common.Links{"MyBucket": {Properties: map[string]interface{}{"name": "my-bucket", "arn": "arn"}}}
+	require.NoError(t, typescript.Generate(dir, links, nil))
+
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, file := range files {
+		require.NoError(t, os.Chtimes(file, old, old))
+	}
+	written := func(file string) bool {
+		info, err := os.Stat(file)
+		require.NoError(t, err)
+		return !info.ModTime().Equal(old)
+	}
+
+	require.NoError(t, typescript.Generate(dir, links, nil))
+	for _, file := range files {
+		assert.False(t, written(file), "%s was written with nothing changed", file)
+	}
+
+	links["MyQueue"] = common.Link{Properties: map[string]interface{}{"url": "url"}}
+	require.NoError(t, typescript.Generate(dir, links, nil))
+	assert.True(t, written(files[0]), "a new link wasn't written")
+}
+
+// Biome reads one biome-ignore-all comment at the top of a file. Without
+// format and assist in it, biome format and biome check still report the
+// generated files. This checks the comment text; it doesn't run Biome.
+func TestGenerateHeaderHasBiomeIgnoreAll(t *testing.T) {
+	dir := setupProject(t, map[string]string{})
+	sub := filepath.Join(dir, "packages", "api")
+	require.NoError(t, os.MkdirAll(sub, 0755))
+	require.NoError(t, os.WriteFile(filepath.Join(sub, "package.json"), []byte("{}"), 0644))
+	links := common.Links{"MyBucket": {Properties: map[string]interface{}{"name": "my-bucket"}}}
+	require.NoError(t, typescript.Generate(dir, links, nil))
+
+	for _, file := range []string{filepath.Join(dir, "sst-env.d.ts"), filepath.Join(sub, "sst-env.d.ts")} {
+		content, err := os.ReadFile(file)
+		require.NoError(t, err)
+		assert.Contains(t, string(content), "/* biome-ignore-all format lint assist: auto-generated */\n", file)
+	}
 }

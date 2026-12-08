@@ -413,6 +413,7 @@ export interface FunctionArgs {
     | "nodejs20.x"
     | "nodejs22.x"
     | "nodejs24.x"
+    | "nodejs26.x"
     | "go"
     | "rust"
     | "provided.al2"
@@ -549,6 +550,9 @@ export interface FunctionArgs {
    * includes the name of the module in your `go.mod`. So in this case your `go.mod`
    * might be in `packages/functions/go` and `some_module` is the name of the
    * module.
+   *
+   * It can also be the path to a `main` package inside the module. For
+   * example, `packages/functions/go/cmd/api`.
    *
    * You can refer to [this example of deploying a Go function](/docs/examples/#aws-lambda-go).
    *
@@ -2804,7 +2808,17 @@ export class Function extends Component implements Link.Linkable {
             });
 
             const hash = crypto.createHash("sha256");
-            hash.update(await fs.promises.readFile(zipPath));
+            // Hashed through a Uint8Array view of the same bytes, not the
+            // Buffer itself: when the app's lib and a nested @types/node
+            // disagree on Buffer's iterators, a Buffer is not a BinaryLike.
+            const zipBytes = await fs.promises.readFile(zipPath);
+            hash.update(
+              new Uint8Array(
+                zipBytes.buffer,
+                zipBytes.byteOffset,
+                zipBytes.byteLength,
+              ),
+            );
             const hashValue = hash.digest("hex");
             const assetBucket = region.apply((region) =>
               bootstrap.forRegion(region).then((d) => d.asset),
