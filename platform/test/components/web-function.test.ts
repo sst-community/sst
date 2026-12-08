@@ -468,7 +468,7 @@ async function buildFailureHarness() {
           let message;
           try {
             const bundleCase = mode.startsWith("env") || mode.startsWith("symlink") || mode.startsWith("router");
-            const router = mode.startsWith("router") ? new StubRouter("Shared", mode === "routerEdge" ? "oac-with-edge-signing" : "oac", mode !== "routerOld") : undefined;
+            const router = mode.startsWith("router") ? new StubRouter("Shared", mode === "routerEdge" || mode === "routerOldEdge" ? "oac-with-edge-signing" : "oac", mode !== "routerOld" && mode !== "routerOldEdge") : undefined;
             const fn = new WebFunction("Failed", {
               entrypoint:bundleCase ? "index.mjs" : mode === "missing" ? "not-found.ts" : "src/server.ts",
               ...(bundleCase ? {bundle:root+"/bundle"} : {}),
@@ -2499,6 +2499,11 @@ describe("WebFunction", () => {
       },
       {
         mode: "routerOld",
+        expected: "Redeploy that stage, then deploy this one.",
+      },
+      // an old Router that also has edge signing gets the message to redeploy first
+      {
+        mode: "routerOldEdge",
         expected: "Redeploy that stage, then deploy this one.",
       },
     ])(

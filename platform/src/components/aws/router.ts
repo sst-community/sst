@@ -1104,6 +1104,13 @@ export interface RouterArgs {
    *   but works out of the box.
    *
    * :::note
+   * A `WebFunction` that sets `router` is always signed, with `always-amz-auth`, even
+   * when `protection` is `"none"`. It can't use a Router with
+   * `"oac-with-edge-signing"`, because CloudFront rejects Lambda@Edge origin triggers on
+   * web function origins with OAC.
+   * :::
+   *
+   * :::note
    * Switching from `"none"` to `"oac"` or `"oac-with-edge-signing"` may cause brief
    * 403 errors (~10-60s) during deployment while CloudFront edge nodes pick up the new
    * signing configuration. For zero-disruption upgrades, set `protection` when first

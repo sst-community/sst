@@ -261,6 +261,9 @@ export interface WebFunctionArgs {
    * providers, pass in a `cert` that validates domain ownership and add the DNS records.
    * The certificate must be in `us-east-1`, as CloudFront requires.
    *
+   * Cannot be set together with [`router`](#router), which serves the function through
+   * a shared `Router` instead.
+   *
    * The distribution calls the endpoint with origin access control. The endpoint uses
    * `iam` authorization, and SST adds a resource policy to the function that grants this
    * distribution permission to invoke it. Other callers can still reach the endpoint's own
@@ -1703,18 +1706,18 @@ export class WebFunction extends Component implements Link.Linkable {
       const route = normalized.apply((route) =>
         all([route.routerProtection, route.routerForwardsAuthorization]).apply(
           ([protection, forwardsAuthorization]) => {
+            // The Router's cache policy has to include `authorization`. A Router
+            // that an older version of SST deployed doesn't have the tag that says so.
+            if (!forwardsAuthorization)
+              throw new VisibleError(
+                `The "${name}" WebFunction can't use this Router yet. Its cache policy doesn't include the "Authorization" header, because the stage that owns the Router was last deployed with an older version of SST. Redeploy that stage, then deploy this one.`,
+              );
             // The route metadata sets `always-amz-auth` OAC itself, so a Router with
             // protection "none" still signs. Edge signing doesn't work: CloudFront
             // rejects a Lambda@Edge origin trigger on a web function origin with OAC.
             if (protection?.mode === "oac-with-edge-signing")
               throw new VisibleError(
                 `The "${name}" WebFunction can't use a Router with protection "oac-with-edge-signing". CloudFront rejects Lambda@Edge origin triggers on web function origins with OAC. Use protection "oac" or omit protection (route metadata still enables always-amz-auth OAC).`,
-              );
-            // The Router's cache policy has to forward `authorization`. A Router
-            // that an older version of SST deployed doesn't have the tag that says so.
-            if (!forwardsAuthorization)
-              throw new VisibleError(
-                `The "${name}" WebFunction can't use this Router yet. Its cache policy doesn't include the "Authorization" header, because the stage that owns the Router was last deployed with an older version of SST. Redeploy that stage, then deploy this one.`,
               );
             return route;
           },
