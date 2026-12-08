@@ -572,6 +572,40 @@ describe('adapter.supports', () => {
 		assert.ok(fs.existsSync(path.join(out, 'server', 'lambda-handler', 'index.js')));
 		assert.equal(fs.existsSync(path.join(out, 'server-assets')), false);
 	});
+
+	it('reads a file under paths.base, byte for byte', async () => {
+		// SvelteKit strips the base path before it calls the adapter's read, so
+		// the file is found in server-assets without it.
+		const copy = path.join(tmp, 'base-fixture');
+		fs.cpSync(fixture, copy, { recursive: true, filter: (s) => !/[\\/](\.svelte-kit|node_modules)([\\/]|$)/.test(s) });
+		fs.symlinkSync(path.join(fixture, 'node_modules'), path.join(copy, 'node_modules'));
+		const config = fs.readFileSync(path.join(copy, configFile), 'utf8')
+			.replace('../../dist/index.js', path.join(root, 'dist', 'index.js'))
+			.replace('adapter: adapter()', "adapter: adapter(), paths: { base: '/base' }");
+		assert.match(config, /base: '\/base'/);
+		fs.writeFileSync(path.join(copy, configFile), config);
+		const b = run('npx', ['vite', 'build'], copy);
+		assert.equal(b.status, 0, b.out);
+
+		const out = path.join(copy, '.svelte-kit', 'svelte-kit-sst');
+		const dir = path.join(tmp, 'base-run');
+		fs.mkdirSync(dir);
+		await bundle(path.join(out, 'server', 'lambda-handler', 'index.js'), path.join(dir, 'index.mjs'));
+		fs.cpSync(path.join(out, 'server-assets'), path.join(dir, 'server-assets'), { recursive: true });
+		process.chdir(dir);
+		try {
+			const { handler: baseHandler } = await import(path.join(dir, 'index.mjs'));
+			const t = await baseHandler(v2('/base/api/read'));
+			assert.equal(t.statusCode, 200, t.body);
+			assert.deepEqual(Buffer.from(t.body), readSource('text'));
+			const p = await baseHandler(v2('/base/api/read', { query: 'file=png' }));
+			assert.equal(p.statusCode, 200);
+			assert.equal(p.isBase64Encoded, true);
+			assert.deepEqual(Buffer.from(p.body, 'base64'), readSource('png'));
+		} finally {
+			process.chdir(tmp);
+		}
+	});
 });
 });
 }
