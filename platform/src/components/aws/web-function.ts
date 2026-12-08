@@ -42,10 +42,7 @@ import { RETENTION } from "./logging.js";
 import { Permission, permission } from "./permission.js";
 import { KvKeys } from "./providers/kv-keys.js";
 import { KvRoutesUpdate } from "./providers/kv-routes-update.js";
-import {
-  normalizeRouteArgs,
-  RouterRouteArgs,
-} from "./router.js";
+import { normalizeRouteArgs, RouterRouteArgs } from "./router.js";
 import { Vpc } from "./vpc.js";
 import { warnOnce } from "../../util/warn.js";
 
@@ -334,9 +331,31 @@ export interface WebFunctionArgs {
    *
    * Cannot be set together with `domain`. The endpoint uses IAM authorization.
    * Route metadata always enables CloudFront OAC with `always-amz-auth`, so the
-   * shared Router does not need `protection: "oac"` for this path. Do not use
-   * `"oac-with-edge-signing"` — CloudFront rejects Lambda@Edge origin triggers
-   * on web function origins with OAC.
+   * shared Router does not need `protection: "oac"` for this path. A Router with
+   * `protection: "oac-with-edge-signing"` can't be used, because CloudFront
+   * rejects Lambda@Edge origin triggers on web function origins with OAC.
+   *
+   * The Router's cache policy has to forward the `Authorization` header, which
+   * CloudFront otherwise drops on `GET` and `HEAD` requests. The Router does this
+   * from the version of SST that adds the `sst:ref:forwards-authorization` tag to
+   * its distribution. For a Router that an older version deployed, redeploy the
+   * stage that owns it. Until then, a stage that sets `router` on its web function
+   * fails with an error that says so. Other stages that reference the Router
+   * with `Router.get`, and routes that don't use `router`, are not affected.
+   *
+   * Once the stage that owns the Router is redeployed, `Authorization` is also
+   * part of the cache key of all of that Router's lazy routes, not only this one.
+   *
+   * The Router waits for the function's [`timeout`](#timeout) for a response, up
+   * to 60 seconds, like the distribution that `domain` creates. Without that, a
+   * Router waits 20 seconds. A `readTimeout` on `router` takes precedence.
+   *
+   * :::caution
+   * The Router's cache key leaves out cookies, which the distribution that `domain`
+   * creates includes. If your server sends `Cache-Control` for a response that
+   * depends on a cookie, CloudFront can serve it to another user. Send
+   * `Cache-Control: private` or `no-store` for those responses.
+   * :::
    *
    * @example
    *
@@ -623,7 +642,8 @@ export interface WebFunctionArgs {
      */
     operatorRole?: Transform<iam.RoleArgs>;
     /**
-     * Transform the CloudFront distribution, created when `domain` is set.
+     * Transform the CloudFront distribution, created when `domain` is set. It has no
+     * effect with `router`, which doesn't create a distribution.
      * @default No transform.
      * @example
      * ```js
@@ -663,8 +683,9 @@ export interface WebFunctionArgs {
  * The `WebFunction` component deploys an HTTP server to AWS Lambda web functions. It
  * uses Node.js 24 on Arm64 and a HomeRegion HTTPS endpoint. With `vpc`, its outbound
  * traffic goes through a VPC. With `domain`, it's served from a custom domain through
- * CloudFront. With `router`, it reuses a shared `Router` distribution instead. MultiRegion endpoints, custom runtimes, and event-source subscriptions are
- * not supported by this component.
+ * CloudFront. With `router`, it reuses a shared `Router` distribution instead.
+ * MultiRegion endpoints, custom runtimes, and event-source subscriptions are not
+ * supported by this component.
  *
  * Unlike `Function`, your entrypoint starts an HTTP listener; Lambda does not call an
  * exported handler. Each environment can serve concurrent requests and remain active
