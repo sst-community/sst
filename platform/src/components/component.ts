@@ -141,6 +141,7 @@ export class Component extends ComponentResource {
               "aws:iam/accessKey:AccessKey",
               "aws:iam/instanceProfile:InstanceProfile",
               "aws:iam/policy:Policy",
+              "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
               "aws:iam/userPolicy:UserPolicy",
               "aws:cloudfront/cachePolicy:CachePolicy",
               "aws:cloudfront/distribution:Distribution",
