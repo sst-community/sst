@@ -2251,7 +2251,9 @@ describe("WebFunction", () => {
       _kvStoreArn = pulumi.output(
         "arn:aws:cloudfront::111111111111:key-value-store/kv",
       );
-      _protection = pulumi.output({ mode: "oac" as const });
+      _protection: pulumi.Output<{
+        mode: "none" | "oac" | "oac-with-edge-signing";
+      }> = pulumi.output({ mode: "oac" });
       _distributionArn = pulumi.output(
         "arn:aws:cloudfront::111111111111:distribution/E123DIST",
       );
