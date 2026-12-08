@@ -2204,10 +2204,10 @@ async function handler(event) {
                 headersConfig: {
                   headerBehavior: "whitelist",
                   headers: {
-                    // CloudFront forwards `authorization` on GET and HEAD only when
-                    // it's in the cache policy. It also becomes part of the cache
-                    // key. The `sst:ref:forwards-authorization` tag tells
-                    // `Router.get` that this Router has it.
+                    // `authorization` is part of the cache key, so a response that
+                    // the server lets CloudFront cache isn't served to a caller with
+                    // another `Authorization`. The `sst:ref:forwards-authorization`
+                    // tag tells `Router.get` that this Router has it.
                     items: [
                       "authorization",
                       "x-open-next-cache-key",

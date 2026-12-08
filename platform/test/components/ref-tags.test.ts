@@ -81,6 +81,21 @@ describe("tags that .get() reads survive user tags", () => {
     });
   });
 
+  it("Router's server cache policy has authorization in the cache key", async () => {
+    new Router("Keyed");
+    await settle();
+    const policy = createdResources.find(
+      (r) =>
+        r.type === "aws:cloudfront/cachePolicy:CachePolicy" &&
+        r.name === "KeyedServerCachePolicy",
+    );
+    expect(policy).toBeDefined();
+    expect(
+      policy!.inputs.parametersInCacheKeyAndForwardedToOrigin.headersConfig
+        .headers.items,
+    ).toEqual(["authorization", "x-open-next-cache-key", "x-forwarded-host"]);
+  });
+
   it("Router with transform.cdn tags as an object keeps sst:ref tags", async () => {
     new Router("Tagged", {
       transform: { cdn: { tags: { team: "x" } } },

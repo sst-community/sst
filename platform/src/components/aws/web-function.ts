@@ -335,16 +335,17 @@ export interface WebFunctionArgs {
    * `protection: "oac-with-edge-signing"` can't be used, because CloudFront
    * rejects Lambda@Edge origin triggers on web function origins with OAC.
    *
-   * The Router's cache policy has to forward the `Authorization` header, which
-   * CloudFront otherwise drops on `GET` and `HEAD` requests. The Router does this
-   * from the version of SST that adds the `sst:ref:forwards-authorization` tag to
-   * its distribution. For a Router that an older version deployed, redeploy the
-   * stage that owns it. Until then, a stage that sets `router` on its web function
-   * fails with an error that says so. Other stages that reference the Router
-   * with `Router.get`, and routes that don't use `router`, are not affected.
+   * The Router's cache policy has to include the `Authorization` header, so that a
+   * response that your server lets CloudFront cache isn't served to a caller with
+   * another `Authorization`. The Router does this from the version of SST that adds
+   * the `sst:ref:forwards-authorization` tag to its distribution. For a Router that
+   * an older version deployed, redeploy the stage that owns it. Until then, a stage
+   * that sets `router` on its web function fails with an error that says so. Other
+   * stages that reference the Router with `Router.get`, and routes that don't use
+   * `router`, are not affected.
    *
-   * Once the stage that owns the Router is redeployed, `Authorization` is also
-   * part of the cache key of all of that Router's lazy routes, not only this one.
+   * Once the stage that owns the Router is redeployed, `Authorization` is part of
+   * the cache key of all of that Router's lazy routes, not only this one.
    *
    * The Router waits for the function's [`timeout`](#timeout) for a response, up
    * to 60 seconds, like the distribution that `domain` creates. Without that, a
@@ -1713,7 +1714,7 @@ export class WebFunction extends Component implements Link.Linkable {
             // that an older version of SST deployed doesn't have the tag that says so.
             if (!forwardsAuthorization)
               throw new VisibleError(
-                `The "${name}" WebFunction can't use this Router yet. Its cache policy doesn't forward the "Authorization" header, because the stage that owns the Router was last deployed with an older version of SST. Redeploy that stage, then deploy this one.`,
+                `The "${name}" WebFunction can't use this Router yet. Its cache policy doesn't include the "Authorization" header, because the stage that owns the Router was last deployed with an older version of SST. Redeploy that stage, then deploy this one.`,
               );
             return route;
           },
