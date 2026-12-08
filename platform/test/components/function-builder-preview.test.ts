@@ -74,6 +74,8 @@ pulumi.runtime.setMocks(
       };
     },
     call: function (args: pulumi.runtime.MockCallArgs) {
+      if (args.token === "aws:index/getCallerIdentity:getCallerIdentity")
+        return { accountId: "test-account" };
       if (args.token === "aws:index/getPartition:getPartition")
         return { partition: "aws" };
       if (args.token === "aws:index/getRegion:getRegion")
