@@ -1710,16 +1710,23 @@ export class WebFunction extends Component implements Link.Linkable {
         {
           store: route.routerKvStoreArn,
           namespace: routeNamespace,
-          entries: all([endpoint.domainName, route]).apply(
-            ([domainName, route]) => {
-              const timeouts = [
-                "connectionTimeout" as const,
-                "readTimeout" as const,
-                "keepAliveTimeout" as const,
-              ].flatMap((k) => {
-                const value = route[k];
-                return value ? [[k, toSeconds(value)]] : [];
-              });
+          entries: all([endpoint.domainName, route, settings.seconds]).apply(
+            ([domainName, route, seconds]) => {
+              // The Router waits 20 seconds for a response unless told otherwise.
+              // Wait as long as the function can run, up to 60 seconds, like the
+              // distribution that `domain` creates. An explicit `readTimeout` on the
+              // route wins.
+              const timeouts = {
+                connectionTimeout: route.connectionTimeout
+                  ? toSeconds(route.connectionTimeout)
+                  : undefined,
+                readTimeout: route.readTimeout
+                  ? toSeconds(route.readTimeout)
+                  : Math.min(seconds, 60),
+                keepAliveTimeout: route.keepAliveTimeout
+                  ? toSeconds(route.keepAliveTimeout)
+                  : undefined,
+              };
               return {
                 metadata: JSON.stringify({
                   host: domainName,
@@ -1732,9 +1739,7 @@ export class WebFunction extends Component implements Link.Linkable {
                       originType: "lambda",
                     },
                     connectionAttempts: route.connectionAttempts,
-                    ...(timeouts.length
-                      ? { timeouts: Object.fromEntries(timeouts) }
-                      : {}),
+                    timeouts,
                   },
                 }),
               };
