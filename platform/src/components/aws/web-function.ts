@@ -1672,29 +1672,32 @@ export class WebFunction extends Component implements Link.Linkable {
     function createRouter() {
       if (!args.router) return;
 
-      const route = normalizeRouteArgs(args.router);
-      if (!route) return;
+      const normalized = normalizeRouteArgs(args.router);
+      if (!normalized) return;
 
-      // Route metadata always sets always-amz-auth OAC via updateRequestOrigin,
-      // so Router protection "none" still signs. Edge-signing is incompatible:
-      // CloudFront rejects Lambda@Edge origin triggers on web function OAC origins.
-      // This check runs in .apply(); invalid modes fail the deploy. KV/resources
-      // may already be registered by then — a fixed redeploy overwrites the entry.
-      // The Router's cache policy has to forward `authorization`. Routers deployed
-      // by older code don't have the tag that says so.
-      route.routerForwardsAuthorization.apply((forwards) => {
-        if (!forwards)
-          throw new VisibleError(
-            `The "${name}" WebFunction can't use this Router yet. Its cache policy doesn't forward the "Authorization" header, because the stage that owns the Router was last deployed with an older version of SST. Redeploy that stage, then deploy this one.`,
-          );
-      });
-      route.routerProtection.apply((protection) => {
-        if (protection?.mode === "oac-with-edge-signing") {
-          throw new VisibleError(
-            `The "${name}" WebFunction can't use a Router with protection "oac-with-edge-signing". CloudFront rejects Lambda@Edge origin triggers on web function origins with OAC. Use protection "oac" or omit protection (route metadata still enables always-amz-auth OAC).`,
-          );
-        }
-      });
+      // Check the Router before anything is written. The KV entries, the route
+      // and the resource policy all read from `route`, so none of them is created
+      // when it rejects.
+      const route = normalized.apply((route) =>
+        all([route.routerProtection, route.routerForwardsAuthorization]).apply(
+          ([protection, forwardsAuthorization]) => {
+            // The route metadata sets `always-amz-auth` OAC itself, so a Router with
+            // protection "none" still signs. Edge signing doesn't work: CloudFront
+            // rejects a Lambda@Edge origin trigger on a web function origin with OAC.
+            if (protection?.mode === "oac-with-edge-signing")
+              throw new VisibleError(
+                `The "${name}" WebFunction can't use a Router with protection "oac-with-edge-signing". CloudFront rejects Lambda@Edge origin triggers on web function origins with OAC. Use protection "oac" or omit protection (route metadata still enables always-amz-auth OAC).`,
+              );
+            // The Router's cache policy has to forward `authorization`. A Router
+            // that an older version of SST deployed doesn't have the tag that says so.
+            if (!forwardsAuthorization)
+              throw new VisibleError(
+                `The "${name}" WebFunction can't use this Router yet. Its cache policy doesn't forward the "Authorization" header, because the stage that owns the Router was last deployed with an older version of SST. Redeploy that stage, then deploy this one.`,
+              );
+            return route;
+          },
+        ),
+      );
 
       const routeNamespace = crypto
         .createHash("md5")
