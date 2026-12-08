@@ -54,10 +54,13 @@ export class RouterUrlRoute extends Component {
         // Function URLs): HomeRegion/PerRegion end in .lambda-web.<region>.on.aws;
         // MultiRegion ends in .lambda-web.global.on.aws.
         // https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda-web.html
-        const isLambdaWebEndpoint =
-          /^[a-z0-9][a-z0-9-]*\.lambda-web\.([a-z0-9-]+)\.on\.aws$/.test(
+        const lambdaWebEndpoint =
+          /^[a-z0-9][a-z0-9-]*\.lambda-web\.([a-z0-9-]+)\.on\.aws$/.exec(
             u.hostname,
           );
+        const isLambdaWebEndpoint = !!lambdaWebEndpoint;
+        // A global endpoint is signed with sigv4a, a regional one with sigv4.
+        const isGlobalLambdaWebEndpoint = lambdaWebEndpoint?.[1] === "global";
         const useOac =
           routeArgs?.protection === true &&
           (isLambdaFunctionUrl || isLambdaWebEndpoint) &&
@@ -91,7 +94,9 @@ export class RouterUrlRoute extends Component {
                     signingBehavior: isLambdaWebEndpoint
                       ? "always-amz-auth"
                       : "always",
-                    signingProtocol: "sigv4",
+                    signingProtocol: isGlobalLambdaWebEndpoint
+                      ? "sigv4a"
+                      : "sigv4",
                     originType: "lambda",
                   },
                 }

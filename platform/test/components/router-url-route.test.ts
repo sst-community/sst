@@ -239,14 +239,14 @@ describe("Router URL route protection", () => {
     });
   });
 
-  it("signs a MultiRegion Lambda web function hostname with always-amz-auth", async () => {
+  it("signs a global Lambda web function hostname with always-amz-auth and sigv4a", async () => {
     const router = createRouter("oac");
     router.route("/api", `https://${webGlobalHost}`, { protection: true });
     await settle(webGlobalHost);
     expect(getOrigin(webGlobalHost).originAccessControlConfig).toEqual({
       enabled: true,
       signingBehavior: "always-amz-auth",
-      signingProtocol: "sigv4",
+      signingProtocol: "sigv4a",
       originType: "lambda",
     });
   });
