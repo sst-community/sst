@@ -495,6 +495,16 @@ export class SvelteKit extends SsrSite {
           ).streaming === true;
       } catch (e) {}
 
+      // Written by svelte-kit-sst (after 3.1.0) when server code imports
+      // files, so `read` from '$app/server' can open them in the function
+      const serverAssetsPath = path.join(
+        outputPath,
+        ".svelte-kit",
+        "svelte-kit-sst",
+        "server-assets",
+      );
+      const hasServerAssets = fs.existsSync(serverAssetsPath);
+
       return {
         base: basepath,
         server: {
@@ -525,6 +535,9 @@ export class SvelteKit extends SsrSite {
               ),
               to: "prerendered",
             },
+            ...(hasServerAssets
+              ? [{ from: serverAssetsPath, to: "server-assets" }]
+              : []),
           ],
         },
         assets: [
