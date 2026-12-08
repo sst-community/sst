@@ -50,12 +50,13 @@ export class RouterUrlRoute extends Component {
         const protocol = u.protocol.slice(0, -1);
         const isLambdaFunctionUrl =
           /^[a-z0-9]{32}\.lambda-url\.[a-z0-9-]+\.on\.aws$/.test(u.hostname);
-        // AWS Lambda web function endpoint hostnames (not fixed-length like
-        // Function URLs): HomeRegion/PerRegion end in .lambda-web.<region>.on.aws;
-        // MultiRegion ends in .lambda-web.global.on.aws.
+        // Lambda web function endpoint hostnames: a HomeRegion or PerRegion endpoint is
+        // <id>.<shard>.lambda-web.<region>.on.aws, a MultiRegion one is
+        // <id>.lambda-web.global.on.aws.
+        // https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoints.html#web-functions-endpoint-domain
         // https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda-web.html
         const lambdaWebEndpoint =
-          /^[a-z0-9][a-z0-9-]*\.lambda-web\.([a-z0-9-]+)\.on\.aws$/.exec(
+          /^[a-z0-9-]+(?:\.[a-z0-9-]+)*\.lambda-web\.([a-z0-9-]+)\.on\.aws$/.exec(
             u.hostname,
           );
         const isLambdaWebEndpoint = !!lambdaWebEndpoint;
