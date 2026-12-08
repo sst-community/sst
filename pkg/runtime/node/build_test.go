@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	esbuild "github.com/evanw/esbuild/pkg/api"
 	"github.com/sst/sst/v3/pkg/js"
 )
 
@@ -356,5 +357,15 @@ func TestParseBunCatalogSource(t *testing.T) {
 				t.Errorf("catalogs = %#v, want %#v", source.Catalogs, tt.catalogs)
 			}
 		})
+	}
+}
+
+func TestTargetMapNodejs26(t *testing.T) {
+	r := &Runtime{}
+	if !r.Match("nodejs26.x") {
+		t.Fatal("the node runtime doesn't match nodejs26.x")
+	}
+	if got, ok := targetMap["nodejs26.x"]; !ok || got != esbuild.ES2024 {
+		t.Fatalf("targetMap[nodejs26.x] = %v, %v; want ES2024", got, ok)
 	}
 }
