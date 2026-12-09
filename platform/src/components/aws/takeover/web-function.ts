@@ -1,4 +1,4 @@
-import { takeover } from "../../takeover";
+import { sstResource, takeover } from "../../takeover";
 import { WebFunction } from "../web-function";
 
 // The map says the 4.x form has this 5.0 form, so a stage switches it with
@@ -18,5 +18,13 @@ takeover(WebFunction, {
     linkPolicyAttachment: (_, { name, id }) => ({
       name: `${name}Link${id}PolicyAttachment`,
     }),
+  },
+  // Its route's entry in a router's key-value store and its route in the
+  // router's list, with `router` (#306), were SST's own dynamic resources
+  released: {
+    routeKey: (_, { name }) =>
+      sstResource("aws.KvKeys", { name: `${name}RouteKey` }),
+    routesUpdate: (_, { name }) =>
+      sstResource("aws.KvRoutesUpdate", { name: `${name}RoutesUpdate` }),
   },
 });

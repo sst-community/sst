@@ -58,6 +58,11 @@ const parts = {
   kvStore: optional(cloudfront.KeyValueStore),
   /**
    * The cache policy of the distribution's behavior. Not created by `get`.
+   *
+   * Its cache key has the `Authorization` header, so a response a server lets
+   * CloudFront cache isn't served to a caller with another one. Keep it in a transform
+   * or a policy of your own: a `WebFunction` with `router` relies on it, as the
+   * distribution's `sst:ref:forwards-authorization` tag says.
    */
   cachePolicy: named(optional(cloudfront.CachePolicy), "ServerCachePolicy"),
   /**
@@ -219,17 +224,24 @@ export interface RouterUrlRouteArgs extends RouteArgs {
    * Sign the requests to this route with the Router's [`protection`](/docs/component/aws/router/#protection).
    *
    * This only applies when the destination is a Lambda function URL (a host like
-   * `<id>.lambda-url.<region>.on.aws`) and the Router has `protection` set. For any
-   * other destination, such as a function URL behind a custom domain, the route is
-   * not signed and the option has no effect.
+   * `<id>.lambda-url.<region>.on.aws`) or a Lambda web function endpoint (a host like
+   * `<id>.lambda-web.<region>.on.aws`, or `<id>.lambda-web.global.on.aws` for a global
+   * one) and the Router has `protection` set. For any other destination, such as a
+   * function URL behind a custom domain, the route is not signed and the option has no
+   * effect.
    *
-   * It is off by default, because a URL can't tell a function URL with IAM
-   * authorization from a public one, so the route has to say that it should be signed.
+   * It is off by default, because a URL can't tell a function with IAM authorization
+   * from a public one, so the route has to say that it should be signed.
    *
-   * The signature replaces the `Authorization` header of the viewer's request.
-   * Signing is meant for function URLs with `"iam"` authorization. A public one is
-   * signed too, but gains nothing. CloudFront needs permission to invoke the
-   * function. [Read more](/docs/component/aws/router/#protection).
+   * For a function URL, the signature replaces the `Authorization` header of the
+   * viewer's request. For a web function endpoint, the signature goes in a header of
+   * its own and the viewer's `Authorization` is kept. A global endpoint is signed with
+   * `sigv4a`, any other with `sigv4`. A web function endpoint can't be signed for with
+   * `"oac-with-edge-signing"`, as CloudFront refuses a Lambda@Edge origin trigger on
+   * its origin: use `"oac"`. Prefer a `WebFunction`'s `router`, which also creates its
+   * resource policy. Signing is meant for functions with `"iam"` authorization. A
+   * public one is signed too, but gains nothing. CloudFront needs permission to invoke
+   * the function. [Read more](/docs/component/aws/router/#protection).
    *
    * @default `false`
    * @example
@@ -894,6 +906,8 @@ interface Routing {
   protection: Input<Protection>;
   signs: boolean | Output<boolean>;
   hasInlineRoutes: Input<boolean>;
+  /** Whether its cache policy keys on `Authorization`, which `router` on a `WebFunction` needs */
+  forwardsAuthorization: Input<boolean>;
 }
 
 // The invalidation `invalidation` asks for, as #354 does for SST 4's: of every
@@ -1167,12 +1181,19 @@ async function handler(event) {
   ${CF_ROUTER_INJECTION}
   ${routerLookupCode(namespace)}
 }`,
+      // `Authorization` is part of the cache key, so a response that a
+      // server lets CloudFront cache isn't served to a caller with another
+      // one, as #306 does for SST 4's
+      keysOnAuthorization: true,
       // What a stage that references this router with `get` reads
       tags: {
         "sst:ref:kv": kvStoreArn,
         "sst:ref:kv-namespace": namespace,
         "sst:ref:version": "2",
         "sst:ref:protection": protection.mode,
+        // The cache policy keys on `Authorization`. A router deployed before
+        // it did has no such tag.
+        "sst:ref:forwards-authorization": "true",
       },
       webAclArn: waf?.arn,
     });
@@ -1183,6 +1204,7 @@ async function handler(event) {
       protection,
       signs: isSigning(protection.mode),
       hasInlineRoutes: false,
+      forwardsAuthorization: true,
     };
 
     function createWaf() {
@@ -1374,6 +1396,8 @@ async function handler(event) {
           mode: (tags["sst:ref:protection"] ??
             "none") as ProtectionConfig["mode"],
         },
+        forwardsAuthorization:
+          tags["sst:ref:forwards-authorization"] === "true",
       };
     });
     return {
@@ -1382,6 +1406,7 @@ async function handler(event) {
       protection: tags.protection,
       signs: tags.protection.apply((p) => isSigning(p.mode)),
       hasInlineRoutes: tags.hasInlineRoutes,
+      forwardsAuthorization: tags.forwardsAuthorization,
     };
   }
 
@@ -1418,6 +1443,11 @@ async function handler(event) {
   /** @internal */
   public get _hasInlineRoutes() {
     return output(this.routing.hasInlineRoutes);
+  }
+
+  /** @internal */
+  public get _forwardsAuthorization() {
+    return output(this.routing.forwardsAuthorization);
   }
 
   /** @internal */
@@ -1501,44 +1531,69 @@ async function handler(event) {
     args?: Input<RouterUrlRouteArgs>,
   ) {
     const namespace = this.newRoute(pattern, args);
-    const metadata = all([url, args, this.routing.signs]).apply(
-      ([url, args, signs]) => {
-        const u = new URL(url);
-        const protocol = u.protocol.slice(0, -1);
-        // Only a function URL can be signed for
-        const useOac =
-          args?.protection === true &&
-          /^[a-z0-9]{32}\.lambda-url\.[a-z0-9-]+\.on\.aws$/.test(u.hostname) &&
-          signs;
-        const timeouts = (
-          ["connectionTimeout", "readTimeout", "keepAliveTimeout"] as const
-        ).flatMap((k) => {
-          const value = args?.[k];
-          return value ? [[k, toSeconds(value)]] : [];
-        });
-        return JSON.stringify({
-          host: u.host,
-          rewrite: args?.rewrite,
-          origin: {
-            protocol: useOac || protocol === "https" ? undefined : protocol,
-            connectionAttempts: args?.connectionAttempts,
-            ...(useOac
-              ? {
-                  originAccessControlConfig: {
-                    enabled: true,
-                    signingBehavior: "always",
-                    signingProtocol: "sigv4",
-                    originType: "lambda",
-                  },
-                }
-              : {}),
-            timeouts: timeouts.length
-              ? Object.fromEntries(timeouts)
-              : undefined,
-          },
-        });
-      },
-    );
+    const metadata = all([
+      url,
+      args,
+      this.routing.signs,
+      this.routing.protection,
+    ]).apply(([url, args, signs, protection]) => {
+      const u = new URL(url);
+      const protocol = u.protocol.slice(0, -1);
+      const isLambdaFunctionUrl =
+        /^[a-z0-9]{32}\.lambda-url\.[a-z0-9-]+\.on\.aws$/.test(u.hostname);
+      // A web function endpoint: `<id>.<shard>.lambda-web.<region>.on.aws`
+      // for one in a region, `<id>.lambda-web.global.on.aws` for a global
+      // one, which is signed with sigv4a
+      // https://docs.aws.amazon.com/lambda/latest/dg/web-functions-endpoints.html#web-functions-endpoint-domain
+      const lambdaWebEndpoint =
+        /^[a-z0-9-]+(?:\.[a-z0-9-]+)?\.lambda-web\.([a-z0-9-]+)\.on\.aws$/.exec(
+          u.hostname,
+        );
+      // Only a function URL or a web function endpoint can be signed for
+      const useOac =
+        args?.protection === true &&
+        (isLambdaFunctionUrl || lambdaWebEndpoint !== null) &&
+        signs;
+      if (
+        useOac &&
+        lambdaWebEndpoint &&
+        protection.mode === "oac-with-edge-signing"
+      )
+        throw new VisibleError(
+          `The "${pattern}" route of the "${this.componentName}" router goes to a web function endpoint, which it can't sign for with "oac-with-edge-signing": CloudFront refuses a Lambda@Edge origin trigger on a web function origin with origin access control. Use the protection "oac".`,
+        );
+      const timeouts = (
+        ["connectionTimeout", "readTimeout", "keepAliveTimeout"] as const
+      ).flatMap((k) => {
+        const value = args?.[k];
+        return value ? [[k, toSeconds(value)]] : [];
+      });
+      return JSON.stringify({
+        host: u.host,
+        rewrite: args?.rewrite,
+        origin: {
+          protocol: useOac || protocol === "https" ? undefined : protocol,
+          connectionAttempts: args?.connectionAttempts,
+          ...(useOac
+            ? {
+                originAccessControlConfig: {
+                  enabled: true,
+                  // A web function endpoint keeps the viewer's
+                  // `Authorization`, and takes the signature in a header
+                  // of its own
+                  signingBehavior: lambdaWebEndpoint
+                    ? "always-amz-auth"
+                    : "always",
+                  signingProtocol:
+                    lambdaWebEndpoint?.[1] === "global" ? "sigv4a" : "sigv4",
+                  originType: "lambda",
+                },
+              }
+            : {}),
+          timeouts: timeouts.length ? Object.fromEntries(timeouts) : undefined,
+        },
+      });
+    });
     this.addRoute(pattern, namespace, "url", metadata);
     return this;
   }

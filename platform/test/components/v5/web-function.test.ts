@@ -50,6 +50,21 @@ const pulumi = mockPulumi({
           ? {
               latestVersionArn: `arn:aws:lambda:us-east-1:123456789012:network-connector:${args.name}:1`,
             }
+          : args.type === DISTRIBUTION && args.id
+            ? // A router another stage deployed, before its cache policy keyed
+              // on `Authorization`
+              {
+                arn: `arn:aws:cloudfront::123456789012:distribution/${args.id}`,
+                domainName: "shared.cloudfront.net",
+                aliases: [],
+                tagsAll: {
+                  "sst:ref:kv":
+                    "arn:aws:cloudfront::123456789012:key-value-store/a",
+                  "sst:ref:kv-namespace": "abcd",
+                  "sst:ref:version": "2",
+                  "sst:ref:protection": "none",
+                },
+              }
           : args.type === ENDPOINT
             ? {
                 domainName: `${args.name.toLowerCase()}.lambda-web.example.com`,
@@ -105,6 +120,7 @@ describe("WebFunction", () => {
   let WebFunction: typeof import("../../../src/components/aws/web-function").WebFunction;
   let SidedFunction: any;
   let SidedVpc: any;
+  let SidedRouter: any;
 
   beforeAll(async () => {
     OriginalWebFunction = (
@@ -124,6 +140,12 @@ describe("WebFunction", () => {
       import("../../fixtures/v4/components/aws/vpc"),
       import("../../../src/components/aws/vpc"),
       import("../../../src/components/aws/takeover/vpc"),
+    );
+    SidedRouter = await sidedClass(
+      "Router",
+      import("../../fixtures/v4/components/aws/router"),
+      import("../../../src/components/aws/router"),
+      import("../../../src/components/aws/takeover/router"),
     );
   });
 
@@ -252,6 +274,19 @@ describe("WebFunction", () => {
               entrypoint: "src/server.ts",
               link: [jobs, uploads, settings],
               linkPermissions: { managed: { Jobs: [jobs], Storage: [uploads] } },
+            },
+            opts,
+          );
+        },
+        // SST 4's route entries through a shared router (#306) are released,
+        // and its resource policy kept
+        "through a shared router": (WebFunction, opts) => {
+          const instance = new SidedRouter("MyRouter", {});
+          new WebFunction(
+            "Web",
+            {
+              entrypoint: "src/server.ts",
+              router: { instance, path: "/api" },
             },
             opts,
           );
@@ -563,6 +598,8 @@ describe("WebFunction", () => {
       "resourcePolicy",
       "revision",
       "role",
+      "routeKey",
+      "routesUpdate",
       "versioning",
     ]);
     expect(web.nodes.cdn).toBeUndefined();
@@ -978,7 +1015,7 @@ describe("WebFunction", () => {
       expect(() =>
         onDomain("Open", { url: { authorization: "none" } }),
       ).toThrow(
-        'The "url.authorization" of the "Open" web function can\'t be "none" with "domain". Its endpoint takes IAM authorization, so its CloudFront distribution signs its requests with origin access control.',
+        'The "url.authorization" of the "Open" web function can\'t be "none" with "domain" or "router". Its endpoint takes IAM authorization, so CloudFront signs its requests with origin access control.',
       );
       await pulumi.settle();
     });
@@ -1282,6 +1319,23 @@ describe("WebFunction", () => {
         });
       });
 
+      it("serves its route through a router, to the bridge", async () => {
+        const { Router } = await import("../../../src/components/aws/router");
+        const web = new WebFunction("Web", {
+          entrypoint: "src/server.ts",
+          router: { instance: new Router("MyRouter"), path: "/api" },
+          dev: { live: true, url: "http://localhost:3000" },
+        });
+        await pulumi.settle();
+        expect(await pulumi.resolve(web.url)).toBe(
+          "https://myroutercdndistribution.cloudfront.net/api",
+        );
+        expect(resource("WebEndpoint").inputs.authType).toBe("IamAuth");
+        expect(resource("WebRouteKey")).toBeDefined();
+        // CloudFront sets `X-Forwarded-Host`, so the bridge keeps it
+        expect(variablesOf("WebRevision").SST_WEB_FUNCTION_DOMAIN).toBe("true");
+      });
+
       it("refuses a stage whose functions reach sst dev over HTTP", async () => {
         stub = {
           environment: {
@@ -1413,6 +1467,114 @@ describe("WebFunction", () => {
         /The "Web" web function can't set "managedPolicyArns" in "transform.role" with "linkPermissions"/,
       );
       await pulumi.settle();
+    });
+  });
+
+  // As #306 does for SST 4's
+  describe("through a router", () => {
+    const newRouter = async (args: object = {}) => {
+      const { Router } = await import("../../../src/components/aws/router");
+      return new Router("MyRouter", args);
+    };
+
+    it("is served at the router's URL, signed, with a resource policy for the router's distribution", async () => {
+      const instance = await newRouter();
+      const web = new WebFunction("Web", {
+        entrypoint: "src/server.ts",
+        timeout: "2 minutes",
+        router: { instance, path: "/api" },
+      });
+      await pulumi.settle();
+
+      const [url, distributionArn] = await pulumi.resolve([
+        web.url,
+        instance.nodes.cdn.nodes.distribution.arn,
+      ]);
+      expect(url).toBe("https://myroutercdndistribution.cloudfront.net/api");
+      // It makes no distribution of its own
+      expect(ofType(DISTRIBUTION).map((r) => r.name)).toEqual([
+        "MyRouterCdnDistribution",
+      ]);
+      expect(resource("WebEndpoint").inputs.authType).toBe("IamAuth");
+      expect(JSON.parse(resource("WebRouteKey").inputs.entries.metadata)).toEqual(
+        {
+          host: "webendpoint.lambda-web.example.com",
+          origin: {
+            originAccessControlConfig: {
+              enabled: true,
+              signingBehavior: "always-amz-auth",
+              signingProtocol: "sigv4",
+              originType: "lambda",
+            },
+            // The function's timeout, up to 60 seconds
+            timeouts: { readTimeout: 60 },
+          },
+        },
+      );
+      expect(resource("WebRoutesUpdate").inputs.entry).toMatch(
+        /^url,[0-9a-f]{4},,\/api$/,
+      );
+      const policy = JSON.parse(resource("WebResourcePolicy").inputs.policy);
+      expect(policy.Statement[0]).toMatchObject({
+        Action: "lambda:InvokeWebFunctionEndpoint",
+        Condition: { StringEquals: { "aws:SourceArn": distributionArn } },
+      });
+    });
+
+    it("refuses domain next to it, and authorization none", async () => {
+      const instance = await newRouter();
+      expect(
+        () =>
+          new WebFunction("Web", {
+            entrypoint: "src/server.ts",
+            router: { instance },
+            domain: "api.example.com",
+          }),
+      ).toThrow(/The "Web" web function can't set both "domain" and "router"/);
+      expect(
+        () =>
+          new WebFunction("Open", {
+            entrypoint: "src/server.ts",
+            router: { instance },
+            url: { authorization: "none" },
+          }),
+      ).toThrow(/can't be "none" with "domain" or "router"/);
+      await pulumi.settle();
+    });
+
+    it("refuses a router whose cache doesn't key on Authorization, or that signs at the edge", async () => {
+      const { Router } = await import("../../../src/components/aws/router");
+      const old = await applyErrors(
+        () =>
+          new WebFunction("Web", {
+            entrypoint: "src/server.ts",
+            router: { instance: Router.get("Shared", "E2IDLMESRN6V62") },
+          }),
+        pulumi.settle,
+      );
+      expect(old).toContainEqual(
+        expect.stringMatching(
+          /The "Web" web function can't be served through its router yet: the router's cache policy doesn't key on the "Authorization" header/,
+        ),
+      );
+      const edge = await applyErrors(
+        () =>
+          new WebFunction("Edge", {
+            entrypoint: "src/server.ts",
+            router: {
+              instance: new Router("EdgeRouter", {
+                protection: "oac-with-edge-signing",
+                existing: { edgeFunction: "signer" },
+              }),
+            },
+          }),
+        pulumi.settle,
+      );
+      expect(edge).toContainEqual(
+        expect.stringMatching(
+          /The "Edge" web function can't be served through a router with the protection "oac-with-edge-signing"/,
+        ),
+      );
     });
   });
 });

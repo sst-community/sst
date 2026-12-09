@@ -225,6 +225,7 @@ export function routeOf(route: RouteArgs, what = `The router's "instance"`) {
         routerKvNamespace: router._kvNamespace!,
         routerKvStoreArn: router._kvStoreArn!,
         routerProtection: router._protection,
+        routerForwardsAuthorization: router._forwardsAuthorization,
         routerDistributionArn: router._distributionArn,
         rewrite: route.rewrite,
         readTimeout: route.readTimeout,

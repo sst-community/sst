@@ -3696,6 +3696,8 @@ const parts_50: {
     requestFunction: OptionalPart<Function_4>;
     cdn: OptionalPart<typeof Cdn>;
     resourcePolicy: OptionalPart<ResourcePolicy>;
+    routeKey: OptionalPart<typeof KvKeys>;
+    routesUpdate: OptionalPart<typeof KvRoutesUpdate>;
 };
 
 // @public (undocumented)
@@ -4400,6 +4402,8 @@ export class Router extends Router_base {
     // @internal (undocumented)
     get _distributionArn(): Output<string>;
     get distributionID(): Output<string>;
+    // @internal (undocumented)
+    get _forwardsAuthorization(): OutputInstance<boolean>;
     static get(name: string, distributionID: Input_2<string>, opts?: ComponentResourceOptions): Router;
     // @internal (undocumented)
     get _hasInlineRoutes(): OutputInstance<boolean>;
@@ -5517,6 +5521,8 @@ cachePolicy: OptionalPart<CachePolicy>;
 requestFunction: OptionalPart<Function_4>;
 cdn: OptionalPart<typeof Cdn>;
 resourcePolicy: OptionalPart<ResourcePolicy>;
+routeKey: OptionalPart<typeof KvKeys>;
+routesUpdate: OptionalPart<typeof KvRoutesUpdate>;
 }>;
 
 // @public (undocumented)
@@ -5543,6 +5549,7 @@ export interface WebFunctionArgs extends ComponentArgs<typeof parts_50> {
     maxConcurrencyPerEnvironment?: Input<number>;
     nodejs?: FunctionArgs["nodejs"];
     permissions?: FunctionArgs["permissions"];
+    router?: RouteArgs;
     scaling?: Input<{
         maxEnvironments?: Input<number>;
         rateLimit?: Input<number>;

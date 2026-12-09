@@ -207,6 +207,12 @@ export function createServerDistribution(
     kvStoreArn: Output<string>;
     requestCode: Output<string>;
     cachePolicy?: Input<string>;
+    /**
+     * Whether the cache policy keys on `Authorization`, so a response that's
+     * cached isn't served to a caller with another one. The router's does, as
+     * #306 does for SST 4's.
+     */
+    keysOnAuthorization?: boolean;
     tags?: CdnArgs["tags"];
     webAclArn?: CdnArgs["webAclArn"];
   },
@@ -306,7 +312,11 @@ export function createServerDistribution(
         headersConfig: {
           headerBehavior: "whitelist",
           headers: {
-            items: ["x-open-next-cache-key", "x-forwarded-host"],
+            items: [
+              ...(input.keysOnAuthorization ? ["authorization"] : []),
+              "x-open-next-cache-key",
+              "x-forwarded-host",
+            ],
           },
         },
         queryStringsConfig: {

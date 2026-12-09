@@ -233,6 +233,22 @@ function keepsSecrets(result: Run["result"], built: boolean) {
 }
 
 // Orders the 4.x components remove resources in that nothing in AWS needs
+// Since v4.23.1, a router's cache policy keys on `Authorization`, and its
+// distribution has the tag that says so (#306): 4.28.0 updates both in
+// place. A recording with the router in it is checked to change in these
+// two fields, and the rest of what changed is compared without them.
+const SINCE_306 = [
+  ["RouterServerCachePolicy", ["parametersInCacheKeyAndForwardedToOrigin"]],
+  ["RouterCdnDistribution", ["tags"]],
+] as const;
+function without306<T extends { name: string; fields: string[] }>(
+  changed: T[],
+) {
+  for (const [name, fields] of SINCE_306)
+    expect(changed.find((c) => c.name === name)?.fields).toEqual(fields);
+  return changed.filter((c) => !SINCE_306.some(([name]) => name === c.name));
+}
+
 function needless(order: string) {
   return (
     // The 4.x Efs made its security group from the VPC's id together with
@@ -308,7 +324,7 @@ describe("the lab's router, as v4.23.1 deployed it", () => {
     const { deployed } = run;
     expect(deployed.unclaimed).toEqual([]);
     expect(deployed.created).toEqual([]);
-    expect(deployed.changed).toEqual([]);
+    expect(without306(deployed.changed)).toEqual([]);
     expect(deployed.unordered).toEqual([]);
     expect(deployed.revealed).toEqual([]);
   });
@@ -428,7 +444,7 @@ describe("the lab's Next.js site, as v4.23.1 deployed it", () => {
     expect(deployed.unclaimed).toEqual([]);
     expect(deployed.created).toEqual([]);
     // A 4.x site changes on every deploy: it's built again, with new hashes
-    expect(fields(deployed.changed)).toEqual([
+    expect(fields(without306(deployed.changed))).toEqual([
       // The command that built it runs again, here the test's
       ["NextBuilder", ["create", "environment", "triggers", "update"]],
       // Since v4.23.1, a subscriber's function is named without "Function"
@@ -546,7 +562,7 @@ describe("the lab's Astro site, as v4.23.1 deployed it", () => {
     expect(deployed.unclaimed).toEqual([]);
     expect(deployed.created).toEqual([]);
     // A 4.x site changes on every deploy: it's built again, with new hashes
-    expect(fields(deployed.changed)).toEqual([
+    expect(fields(without306(deployed.changed))).toEqual([
       // The command that built it runs again, here the test's
       ["AstroBuilder", ["create", "environment", "triggers", "update"]],
       // The test's files aren't what was built, only where it was, so what
@@ -644,7 +660,7 @@ describe("the lab's SvelteKit app, as v4.23.1 deployed it", () => {
     expect(deployed.unclaimed).toEqual([]);
     expect(deployed.created).toEqual([]);
     // A 4.x site changes on every deploy: it's built again, with new hashes
-    expect(fields(deployed.changed)).toEqual([
+    expect(fields(without306(deployed.changed))).toEqual([
       // The command that built it runs again, here the test's
       ["SvelteBuilder", ["create", "environment", "triggers", "update"]],
       // The test's files aren't what was built, only where it was
@@ -721,7 +737,7 @@ describe("the lab's static sites, as v4.23.1 deployed them", () => {
     expect(deployed.created).toEqual([]);
     // The test's files aren't the lab's, only where they were, so what
     // they're invalidated with changes too
-    expect(fields(deployed.changed)).toEqual([
+    expect(fields(without306(deployed.changed))).toEqual([
       ["StandaloneAssetFiles.sst.aws.BucketFiles", ["files"]],
       ["StandaloneInvalidation.sst.aws.DistributionInvalidation", ["version"]],
       ["StaticAssetFiles.sst.aws.BucketFiles", ["files"]],

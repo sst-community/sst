@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { type Output, output } from "@pulumi/pulumi";
 import { mockPulumi } from "../../helpers/graph";
+import { applyErrors } from "../../helpers/apply-errors";
 
 const DISTRIBUTION = "aws:cloudfront/distribution:Distribution";
 const DYNAMIC = "pulumi-nodejs:dynamic:Resource";
@@ -312,10 +313,8 @@ describe("Router", () => {
               opts,
             );
           },
-          // 4.x replaced the tags whole, so a router another stage
-          // referenced with `get` couldn't be read. The V5 one merges them,
-          // and adds back the ones `get` reads.
-          changed: [["MyRouterCdnDistribution", ["tags"]]],
+          // From 4.28.0, 4.x adds back the tags `get` reads (#362), as the
+          // V5 one does, so nothing changes
           check: () =>
             expect(resource("MyRouterCdnDistribution").inputs.tags).toEqual(
               expect.objectContaining({
@@ -589,6 +588,75 @@ describe("Router", () => {
       /The "MyRouter" router is given an existing "cdn", which it uses the way it is\. Remove "domain", "protection" from its args\./,
     );
     await pulumi.settle();
+  });
+
+  // As #306 does for SST 4's
+  describe("in front of a web function", () => {
+    const WEB_ENDPOINT = "https://abc123.xyz.lambda-web.us-east-1.on.aws";
+    const GLOBAL_ENDPOINT = "https://abc123.lambda-web.global.on.aws";
+    const originAccess = (host: string) =>
+      JSON.parse(
+        pulumi.resources.find(
+          (r) =>
+            r.type === "sst:aws:KvKeys" &&
+            r.name.startsWith("MyRouterRouteKey") &&
+            r.inputs.entries.metadata.includes(host),
+        )!.inputs.entries.metadata,
+      ).origin.originAccessControlConfig;
+
+    it("keys its cache on Authorization, and says so in a tag", async () => {
+      new Router("MyRouter");
+      await pulumi.settle();
+      expect(
+        resource("MyRouterServerCachePolicy").inputs
+          .parametersInCacheKeyAndForwardedToOrigin.headersConfig.headers.items,
+      ).toEqual(["authorization", "x-open-next-cache-key", "x-forwarded-host"]);
+      expect(resource("MyRouterCdnDistribution").inputs.tags).toMatchObject({
+        "sst:ref:forwards-authorization": "true",
+      });
+    });
+
+    it("reads from a referenced router's tags whether it does", async () => {
+      const made = new Router("MyRouter");
+      // The router the mock looks up was deployed before the tag
+      const shared = Router.get("Shared", "E2IDLMESRN6V62");
+      await pulumi.settle();
+      expect(await valueOf(made._forwardsAuthorization)).toBe(true);
+      expect(await valueOf(shared._forwardsAuthorization)).toBe(false);
+    });
+
+    it("signs a route to a web function endpoint, keeping the viewer's Authorization", async () => {
+      new Router("MyRouter", { protection: "oac" })
+        .route("/api", WEB_ENDPOINT, { protection: true })
+        .route("/global", GLOBAL_ENDPOINT, { protection: true });
+      await pulumi.settle();
+      expect(originAccess("lambda-web.us-east-1")).toEqual({
+        enabled: true,
+        signingBehavior: "always-amz-auth",
+        signingProtocol: "sigv4",
+        originType: "lambda",
+      });
+      expect(originAccess("lambda-web.global")).toMatchObject({
+        signingBehavior: "always-amz-auth",
+        signingProtocol: "sigv4a",
+      });
+    });
+
+    it("refuses to sign a route to a web function endpoint at the edge", async () => {
+      const errors = await applyErrors(
+        () =>
+          new Router("MyRouter", {
+            protection: "oac-with-edge-signing",
+            existing: { edgeFunction: "signer" },
+          }).route("/api", WEB_ENDPOINT, { protection: true }),
+        pulumi.settle,
+      );
+      expect(errors).toContainEqual(
+        expect.stringMatching(
+          /The "\/api" route of the "MyRouter" router goes to a web function endpoint, which it can't sign for with "oac-with-edge-signing"/,
+        ),
+      );
+    });
   });
 
   // A function that sets the distribution's tags replaces them, but the ones

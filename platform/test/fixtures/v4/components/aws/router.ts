@@ -463,17 +463,23 @@ export interface RouterUrlRouteArgs extends RouteArgs {
    * Sign the requests to this route with the Router's [`protection`](/docs/component/aws/router/#protection).
    *
    * This only applies when the destination is a Lambda function URL (a host like
-   * `<id>.lambda-url.<region>.on.aws`) and the Router has `protection` set. For any
-   * other destination, such as a function URL behind a custom domain, the route is
-   * not signed and the option has no effect.
+   * `<id>.lambda-url.<region>.on.aws`) or a Lambda web function endpoint (a host like
+   * `<id>.lambda-web.<region>.on.aws`, or `<id>.lambda-web.global.on.aws` for a global
+   * one) and the Router has `protection` set. For any other destination, such as a
+   * function URL behind a custom domain, the route is not signed and the option has no
+   * effect.
    *
-   * It is off by default, because a URL can't tell a function URL with IAM
-   * authorization from a public one, so the route has to say that it should be signed.
+   * It is off by default, because a URL can't tell a function with IAM authorization
+   * from a public one, so the route has to say that it should be signed.
    *
-   * The signature replaces the `Authorization` header of the viewer's request.
-   * Signing is meant for function URLs with `"iam"` authorization. A public one is
-   * signed too, but gains nothing. CloudFront needs permission to invoke the
-   * function. [Read more](/docs/component/aws/router/#protection).
+   * For a function URL, the signature replaces the `Authorization` header of the
+   * viewer's request. For a web function endpoint, the signature goes in a separate
+   * header and the viewer's `Authorization` header is kept. A global endpoint is
+   * signed with `sigv4a`, any other with `sigv4`. The `sigv4a` case is only covered by
+   * a unit test, as `WebFunction` creates no global endpoint to deploy. Signing is
+   * meant for functions with `"iam"` authorization. A public one is signed too, but
+   * gains nothing. CloudFront needs permission to invoke the function.
+   * [Read more](/docs/component/aws/router/#protection).
    *
    * @default `false`
    * @example
@@ -1115,6 +1121,13 @@ export interface RouterArgs {
    *   but works out of the box.
    *
    * :::note
+   * A `WebFunction` that sets `router` is always signed, with `always-amz-auth`, even
+   * when `protection` is `"none"`. It can't use a Router with
+   * `"oac-with-edge-signing"`, because CloudFront rejects Lambda@Edge origin triggers on
+   * web function origins with OAC.
+   * :::
+   *
+   * :::note
    * Switching from `"none"` to `"oac"` or `"oac-with-edge-signing"` may cause brief
    * 403 errors (~10-60s) during deployment while CloudFront edge nodes pick up the new
    * signing configuration. For zero-disruption upgrades, set `protection` when first
@@ -1250,6 +1263,9 @@ export interface RouterArgs {
   transform?: {
     /**
      * Transform the Cache Policy that's attached to each CloudFront behavior.
+     *
+     * Keep `authorization` in the policy's header whitelist. The Router's distribution
+     * is tagged as keeping it, and a `WebFunction` with `router` relies on that tag.
      */
     cachePolicy?: Transform<cloudfront.CachePolicyArgs>;
     /**
@@ -1446,6 +1462,7 @@ export class Router extends Component implements Link.Linkable {
   private kvNamespace?: Output<string>;
   private hasInlineRoutes: Output<boolean>;
   private _protectionMode: Output<ProtectionConfig>;
+  private forwardsAuthorization: Output<boolean>;
 
   constructor(
     name: string,
@@ -1465,6 +1482,7 @@ export class Router extends Component implements Link.Linkable {
       this.kvNamespace = ref.kvNamespace;
       this.hasInlineRoutes = ref.hasInlineRoutes;
       this._protectionMode = ref.protection;
+      this.forwardsAuthorization = ref.forwardsAuthorization;
       registerOutputs();
       return;
     }
@@ -1501,6 +1519,8 @@ export class Router extends Component implements Link.Linkable {
     this.kvNamespace = kvNamespace;
     this.hasInlineRoutes = output(hasInlineRoutes);
     this._protectionMode = protection;
+    // Only the lazy routes' cache policy forwards `authorization`.
+    this.forwardsAuthorization = output(!hasInlineRoutes);
     createInvalidation();
     registerOutputs();
 
@@ -1543,6 +1563,10 @@ export class Router extends Component implements Link.Linkable {
           kvNamespace: tags?.["sst:ref:kv-namespace"],
           hasInlineRoutes: tags?.["sst:ref:kv"] === undefined,
           protection: tags?.["sst:ref:protection"] ?? "none",
+          // A Router deployed before the cache policy forwarded `authorization`
+          // has no such tag.
+          forwardsAuthorization:
+            tags?.["sst:ref:forwards-authorization"] === "true",
         };
       });
 
@@ -1551,6 +1575,7 @@ export class Router extends Component implements Link.Linkable {
         kvStoreArn: tags.kvStoreArn,
         kvNamespace: tags.kvNamespace,
         hasInlineRoutes: tags.hasInlineRoutes,
+        forwardsAuthorization: tags.forwardsAuthorization,
         protection: tags.protection.apply((p) => ({
           mode: p as ProtectionConfig["mode"],
         })),
@@ -2203,7 +2228,15 @@ async function handler(event) {
                 headersConfig: {
                   headerBehavior: "whitelist",
                   headers: {
-                    items: ["x-open-next-cache-key", "x-forwarded-host"],
+                    // `authorization` is part of the cache key, so a response that
+                    // the server lets CloudFront cache isn't served to a caller with
+                    // another `Authorization`. The `sst:ref:forwards-authorization`
+                    // tag tells `Router.get` that this Router has it.
+                    items: [
+                      "authorization",
+                      "x-open-next-cache-key",
+                      "x-forwarded-host",
+                    ],
                   },
                 },
                 queryStringsConfig: {
@@ -2342,56 +2375,63 @@ async function handler(event) {
       }
 
       function createDistribution() {
-        return new Cdn(
-          ...transform(
-            args.transform?.cdn,
-            `${name}Cdn`,
-            {
-              comment: `${name} app`,
-              domain: args.domain,
-              origins: [
-                {
-                  originId: "default",
-                  domainName: "placeholder.sst.dev",
-                  customOriginConfig: {
-                    httpPort: 80,
-                    httpsPort: 443,
-                    originProtocolPolicy: "http-only",
-                    originReadTimeout: 20,
-                    originSslProtocols: ["TLSv1.2"],
-                  },
+        // `Router.get` reads these tags from the distribution.
+        const refTags = {
+          "sst:ref:kv": kvStoreArn,
+          "sst:ref:kv-namespace": kvNamespace,
+          "sst:ref:version": _refVersion.toString(),
+          "sst:ref:protection": protection.apply((p) => p.mode),
+          // The cache policy below forwards `authorization`. `Router.get` reads
+          // this tag, and a Router deployed earlier doesn't have it.
+          "sst:ref:forwards-authorization": "true",
+        };
+        const [cdnName, cdnArgs, cdnOpts] = transform(
+          args.transform?.cdn,
+          `${name}Cdn`,
+          {
+            comment: `${name} app`,
+            domain: args.domain,
+            origins: [
+              {
+                originId: "default",
+                domainName: "placeholder.sst.dev",
+                customOriginConfig: {
+                  httpPort: 80,
+                  httpsPort: 443,
+                  originProtocolPolicy: "http-only",
+                  originReadTimeout: 20,
+                  originSslProtocols: ["TLSv1.2"],
                 },
+              },
+            ],
+            defaultCacheBehavior: {
+              targetOriginId: "default",
+              viewerProtocolPolicy: "redirect-to-https",
+              allowedMethods: [
+                "DELETE",
+                "GET",
+                "HEAD",
+                "OPTIONS",
+                "PATCH",
+                "POST",
+                "PUT",
               ],
-              defaultCacheBehavior: {
-                targetOriginId: "default",
-                viewerProtocolPolicy: "redirect-to-https",
-                allowedMethods: [
-                  "DELETE",
-                  "GET",
-                  "HEAD",
-                  "OPTIONS",
-                  "PATCH",
-                  "POST",
-                  "PUT",
-                ],
-                cachedMethods: ["GET", "HEAD"],
-                compress: true,
-                cachePolicyId,
-                // CloudFront's Managed-AllViewerExceptHostHeader policy
-                originRequestPolicyId: "b689b0a8-53d0-40ab-baf2-68738e2966ac",
-                functionAssociations: all([
-                  requestFunction,
-                  responseFunction,
-                ]).apply(([reqFn, resFn]) => [
-                  { eventType: "viewer-request", functionArn: reqFn.arn },
-                  ...(resFn
-                    ? [{ eventType: "viewer-response", functionArn: resFn.arn }]
-                    : []),
-                ]),
-                lambdaFunctionAssociations: all([
-                  protection,
-                  edgeFunction,
-                ]).apply(([protectionConfig, autoEdgeFunction]) => {
+              cachedMethods: ["GET", "HEAD"],
+              compress: true,
+              cachePolicyId,
+              // CloudFront's Managed-AllViewerExceptHostHeader policy
+              originRequestPolicyId: "b689b0a8-53d0-40ab-baf2-68738e2966ac",
+              functionAssociations: all([
+                requestFunction,
+                responseFunction,
+              ]).apply(([reqFn, resFn]) => [
+                { eventType: "viewer-request", functionArn: reqFn.arn },
+                ...(resFn
+                  ? [{ eventType: "viewer-response", functionArn: resFn.arn }]
+                  : []),
+              ]),
+              lambdaFunctionAssociations: all([protection, edgeFunction]).apply(
+                ([protectionConfig, autoEdgeFunction]) => {
                   if (protectionConfig.mode !== "oac-with-edge-signing") {
                     return [];
                   }
@@ -2417,18 +2457,26 @@ async function handler(event) {
                   }
 
                   return [];
-                }),
-              },
-              tags: {
-                "sst:ref:kv": kvStoreArn,
-                "sst:ref:kv-namespace": kvNamespace,
-                "sst:ref:version": _refVersion.toString(),
-                "sst:ref:protection": protection.apply((p) => p.mode),
-              },
-              webAclArn: wafArn,
+                },
+              ),
             },
-            { parent: self },
-          ),
+            tags: refTags,
+            webAclArn: wafArn,
+          },
+          { parent: self },
+        );
+        // A `transform.cdn` with its own `tags` replaces the tags above, so
+        // merge them back in.
+        return new Cdn(
+          cdnName,
+          {
+            ...cdnArgs,
+            tags: all([cdnArgs.tags, refTags]).apply(([tags, ref]) => ({
+              ...tags,
+              ...ref,
+            })),
+          },
+          cdnOpts,
         );
       }
     }
@@ -2474,6 +2522,11 @@ async function handler(event) {
   }
 
   /** @internal */
+  public get _forwardsAuthorization() {
+    return this.forwardsAuthorization;
+  }
+
+  /** @internal */
   public get _distributionArn() {
     return this.cdn.apply((cdn) => cdn.nodes.distribution.arn);
   }
@@ -2494,9 +2547,15 @@ async function handler(event) {
    * Add a route to a destination URL.
    *
    * If the Router has [`protection`](#protection) set, set `protection: true` in the
-   * route's `args` to sign requests to a Lambda function URL with Origin Access
-   * Control. It is off by default. CloudFront also needs permission to invoke the
-   * function, as described under `protection`.
+   * route's `args` to sign requests to a Lambda function URL or Lambda web function
+   * endpoint with Origin Access Control. It is off by default. CloudFront also needs
+   * permission to invoke the function, as described under `protection`.
+   *
+   * Web function endpoints are signed with the OAC signing behavior `always-amz-auth`,
+   * which keeps the viewer's `Authorization` header. They are incompatible with
+   * `protection: "oac-with-edge-signing"` (Lambda@Edge origin triggers). Use
+   * `protection: "oac"` for those origins. Prefer `WebFunction`'s `router` prop, so
+   * SST also creates the resource policy.
    *
    * A request that matches none of the Router's routes gets a 404. To catch it
    * instead, add a route for `/`.
@@ -2970,6 +3029,7 @@ export function normalizeRouteArgs(
         routerKvNamespace: v.instance._kvNamespace!,
         routerKvStoreArn: v.instance._kvStoreArn!,
         routerProtection: v.instance._protection,
+        routerForwardsAuthorization: v.instance._forwardsAuthorization,
         routerDistributionArn: v.instance._distributionArn,
         rewrite: v.rewrite,
         readTimeout: v.readTimeout,
