@@ -1511,11 +1511,13 @@ export class Router extends Component implements Link.Linkable {
     createInvalidation();
     registerOutputs();
 
-    // A `viewerRequest` that isn't known yet counts as bringing its own store.
+    // An `edge` or `viewerRequest` that isn't known yet counts as bringing its own store.
     function hasUserKvStore() {
+      const unknown = (v: unknown) =>
+        Output.isInstance(v) || v instanceof Promise;
+      if (unknown(args.edge)) return true;
       const viewerRequest = args.edge?.viewerRequest;
-      if (Output.isInstance(viewerRequest) || viewerRequest instanceof Promise)
-        return true;
+      if (unknown(viewerRequest)) return true;
       return !!viewerRequest?.kvStore;
     }
 

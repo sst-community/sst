@@ -120,6 +120,18 @@ describe("Router KV writers' deletedWith", function () {
     for (const w of writers) expect(w.deletedWith).toBeUndefined();
   });
 
+  it("keeps deleting when the edge config isn't known up front", async () => {
+    const router = new routerModule.Router("UnknownEdge", {
+      // A JS caller can pass `edge` itself as an output.
+      edge: pulumi.output({ viewerRequest: { injection: "" } }) as any,
+    });
+    router.route("/api", "https://api.example.com");
+    await settle();
+
+    expect(writers).toHaveLength(2);
+    for (const w of writers) expect(w.deletedWith).toBeUndefined();
+  });
+
   it("finds the Router of a site or function route", async () => {
     const { Router, routerKvDeletedWith } = routerModule;
     const owned = new Router("Owner");

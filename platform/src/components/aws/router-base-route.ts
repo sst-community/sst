@@ -19,6 +19,8 @@ export interface RouterBaseRouteArgs {
   pattern: Input<string>;
   /**
    * What the KV writers are deleted with: the Router, when it created the KV Store.
+   *
+   * @internal
    */
   deletedWith?: Resource;
 }
