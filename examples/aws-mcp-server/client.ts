@@ -37,6 +37,12 @@ const order = await client.callTool({
   arguments: { productId: "espresso", quantity: 2 },
 });
 console.log("create_order:", show(order));
+if (order.isError) {
+  // A tool that fails returns its message as a result, for example when
+  // there is not enough stock.
+  await client.close();
+  process.exit(1);
+}
 
 const { id } = JSON.parse(show(order));
 console.log(
