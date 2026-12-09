@@ -40,7 +40,7 @@
  * pairs separated by commas. A request without a token, or with one that is not in the
  * secret, gets a `401` before any MCP code runs. The user name of the token is
  * the user of the orders, so `list_my_orders` and `get_order` only return that user's
- * orders.
+ * orders. A user name can't contain a colon and a token can't contain a comma.
  *
  * ```bash
  * sst secret set McpToken "alice:$(openssl rand -hex 24),bob:$(openssl rand -hex 24)"
