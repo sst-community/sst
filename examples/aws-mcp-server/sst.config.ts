@@ -14,7 +14,10 @@
  * nothing to stream and `sst.aws.WebFunction` is not needed.
  *
  * ```ts title="src/app.ts"
- * const mcp = createMcpHandler((ctx) => createServer(ctx.authInfo!.clientId));
+ * const mcp = createMcpHandler((ctx) => {
+ *   if (!ctx.authInfo) throw new Error("The request has no authInfo");
+ *   return createServer(ctx.authInfo.clientId);
+ * });
  *
  * app.all("/mcp", (c) =>
  *   mcp.fetch(c.req.raw, {
