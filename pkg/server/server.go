@@ -183,7 +183,8 @@ func (s *Server) Serve(ctx context.Context) error {
 	// No ReadHeaderTimeout: its deadline starts when a connection is accepted,
 	// and the platform's rpc.call opens a new one for each call, then sends it
 	// whenever the program's event loop gets to it, which takes more than 10s
-	// in a large deploy (#377). The server is on loopback, behind the token.
+	// in a large deploy (#377). The server is on loopback only, and every route
+	// takes the token or a worker's key.
 	server := &http.Server{Handler: s}
 	go server.Serve(s.listener)
 	close(s.Ready)

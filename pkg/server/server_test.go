@@ -365,6 +365,7 @@ func TestServerAnswersARequestSentLateOnANewConnection(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits 15 seconds")
 	}
+	t.Parallel()
 	s := newTestServer(t)
 	// A call first, so the server is accepting connections when the late one
 	// opens, and the old deadline would start right away.
