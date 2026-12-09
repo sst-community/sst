@@ -2,7 +2,7 @@
 //
 //   MCP_URL=https://<id>.lambda-url.us-east-1.on.aws/mcp MCP_TOKEN=<token> npm run client
 //
-// It connects, lists the tools, orders an espresso and reads the order back.
+// It connects, lists the tools, orders two espressos and reads the order back.
 import {
   Client,
   StreamableHTTPClientTransport,
@@ -28,7 +28,7 @@ const { tools } = await client.listTools();
 console.log("tools:", tools.map((tool) => tool.name).join(", "));
 
 const show = (result: Awaited<ReturnType<typeof client.callTool>>) =>
-  (result.content as { type: string; text?: string }[])
+  ((result.content ?? []) as { type: string; text?: string }[])
     .map((part) => part.text)
     .join("\n");
 
