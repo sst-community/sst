@@ -510,13 +510,17 @@ describe("Router", () => {
     it("has to be a plain value, with its paths and wait", () => {
       expect(
         () => new Router("MyRouter", { invalidation: output(true) } as any),
-      ).toThrow(/The "invalidation" of the "MyRouter" router has to be a plain value/);
+      ).toThrow(
+        /The "invalidation" of the "MyRouter" router has to be a plain value/,
+      );
       expect(
         () =>
           new Router("MyRouter", {
             invalidation: { paths: output(["/*"]) },
           } as any),
-      ).toThrow(/The "invalidation.paths" of the "MyRouter" router has to be a plain value/);
+      ).toThrow(
+        /The "invalidation.paths" of the "MyRouter" router has to be a plain value/,
+      );
     });
   });
 
