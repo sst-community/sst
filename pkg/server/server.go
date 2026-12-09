@@ -18,7 +18,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/project"
@@ -181,10 +180,11 @@ func (s *Server) Start(ctx context.Context, p project.Program) error {
 // Serve serves the routes until ctx is done.
 func (s *Server) Serve(ctx context.Context) error {
 	log := slog.Default().With("service", "server")
-	server := &http.Server{
-		Handler:           s,
-		ReadHeaderTimeout: 10 * time.Second,
-	}
+	// No ReadHeaderTimeout: its deadline starts when a connection is accepted,
+	// and the platform's rpc.call opens a new one for each call, then sends it
+	// whenever the program's event loop gets to it, which takes more than 10s
+	// in a large deploy (#377). The server is on loopback, behind the token.
+	server := &http.Server{Handler: s}
 	go server.Serve(s.listener)
 	close(s.Ready)
 	log.Info("server ready to accept connections")

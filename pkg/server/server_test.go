@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sst/sst/v3/pkg/project"
 )
@@ -351,5 +354,41 @@ func TestServerDiscoveryFile(t *testing.T) {
 	remove()
 	if _, err := Discover(cfgPath, "dev"); err != ErrServerNotFound {
 		t.Fatalf("found a server after it exited: %v", err)
+	}
+}
+
+// A call on a new connection is answered however long the program takes to
+// send it, as the platform's rpc.call opens one for each call and a large
+// deploy's busy event loop can hold the request for more than 10 seconds
+// (#377).
+func TestServerAnswersARequestSentLateOnANewConnection(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits 11 seconds")
+	}
+	s := newTestServer(t)
+	u, err := url.Parse(s.URL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.Dial("tcp", u.Host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	time.Sleep(11 * time.Second)
+	body := `{"jsonrpc":"1.0","method":"Echo.Say","params":["late"],"id":1}`
+	request := fmt.Sprintf("POST %s/rpc HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", u.Path, u.Host, len(body), body)
+	if _, err := conn.Write([]byte(request)); err != nil {
+		t.Fatalf("writing the request: %v", err)
+	}
+	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no response to a request sent 11s after connecting: %v", err)
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != 200 || !strings.Contains(string(out), "said late") {
+		t.Fatalf("got %d %s", resp.StatusCode, out)
 	}
 }
