@@ -143,7 +143,13 @@ export async function createOrder(
       }),
     );
   } catch (error) {
-    if (error instanceof TransactionCanceledException) {
+    // The reasons come in the order of the items. The first one is the stock
+    // update, so only its failed condition means that there is not enough stock.
+    // Any other cancellation, such as throttling, is an unexpected error.
+    if (
+      error instanceof TransactionCanceledException &&
+      error.CancellationReasons?.[0]?.Code === "ConditionalCheckFailed"
+    ) {
       const left = (await readProduct(productId))?.stock ?? 0;
       throw new ShopError(
         `Not enough stock: ${product.name} has ${left} left, you asked for ${quantity}.`,
