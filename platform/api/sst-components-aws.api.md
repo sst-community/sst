@@ -132,6 +132,7 @@ import { ResourceTransformationArgs } from '@pulumi/pulumi';
 import { Response as Response_2 } from '@pulumi/aws/apigateway/response.js';
 import { RestApi } from '@pulumi/aws/apigateway/restApi.js';
 import { Role } from '@pulumi/aws/iam/role.js';
+import { RolePolicyAttachment } from '@pulumi/aws/iam/rolePolicyAttachment.js';
 import { Route } from '@pulumi/aws/apigatewayv2/route.js';
 import { route53 } from '@pulumi/aws';
 import { RouteTable } from '@pulumi/aws/ec2/routeTable.js';
@@ -3678,6 +3679,8 @@ const parts_50: {
     logGroup: LogGroup;
     localLogGroup: LogGroup;
     role: Role;
+    linkPolicy: ManyPart<Policy>;
+    linkPolicyAttachment: ManyPart<RolePolicyAttachment>;
     codeBucket: Bucket_2;
     versioning: NamedPart<BucketVersioning>;
     codePublicAccessBlock: BucketPublicAccessBlock;
@@ -5497,6 +5500,8 @@ const WebFunction_base: ComponentClass<    {
 logGroup: LogGroup;
 localLogGroup: LogGroup;
 role: Role;
+linkPolicy: ManyPart<Policy>;
+linkPolicyAttachment: ManyPart<RolePolicyAttachment>;
 codeBucket: Bucket_2;
 versioning: NamedPart<BucketVersioning>;
 codePublicAccessBlock: BucketPublicAccessBlock;
@@ -5529,6 +5534,7 @@ export interface WebFunctionArgs extends ComponentArgs<typeof parts_50> {
     entrypoint: string;
     environment?: FunctionArgs["environment"];
     link?: FunctionArgs["link"];
+    linkPermissions?: FunctionArgs["linkPermissions"];
     logging?: Input<{
         retention?: Input<keyof typeof RETENTION>;
         applicationLogLevel?: Input<"TRACE" | "DEBUG" | "INFO" | "WARN" | "ERROR" | "FATAL">;

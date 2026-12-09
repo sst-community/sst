@@ -55,10 +55,8 @@ import { type Runtime, commandsOf, isRuntime } from "../runtime";
 import { privateNetworkOf } from "./helpers/vpc";
 import { inlinePolicies } from "./helpers/iam";
 import {
-  linkGroupNames,
-  linkGroups,
+  createLinkPolicies,
   linkPolicyAttachments,
-  linkPolicyDocument,
 } from "./helpers/link-policies";
 import { isEfs } from "./helpers/efs";
 import { type RouteArgs, routeOf } from "./helpers/router";
@@ -2395,60 +2393,16 @@ export class Function extends component("sst:aws:Function", parts) {
         throw new VisibleError(
           `The "${name}" function is given a role, which it uses as it is, and "linkPermissions", which change its role. Attach the policies to the role itself.`,
         );
-      const groups = linkGroupNames(
-        plain(config.managed, option("linkPermissions.managed")),
+      return createLinkPolicies({
+        name,
         owner,
-      );
-      const selected = all([output(args.link ?? []), output(config.managed)]).apply(
-        ([links, managed]) =>
-          linkGroups(links, managed as Record<string, any[]>, owner),
-      );
-      // Each group's policy has a name of its own, which isn't changed once
-      // it's created, as SST 4's isn't
-      const arns = groups.map((group) => {
-        const document = selected.apply(({ permissions }) =>
-          iam.getPolicyDocumentOutput(
-            {
-              statements: permissions[group].map((item) => ({
-                effect: output(item.effect ?? "allow").apply(
-                  (effect) => effect.charAt(0).toUpperCase() + effect.slice(1),
-                ),
-                actions: item.actions,
-                resources: item.resources,
-                conditions: item.conditions,
-              })),
-            },
-            { parent: self },
-          ),
-        );
-        return self.part(
-          "linkPolicy",
-          group,
-          {
-            name: physicalName(128, `${name}Link${group}Policy`),
-            policy: document.json.apply((json) =>
-              linkPolicyDocument(group, json, owner),
-            ),
-          },
-          { ignoreChanges: ["name"] },
-        ).arn;
+        link: args.link,
+        config,
+        option,
+        parent: self,
+        part: (group, policyArgs, opts) =>
+          self.part("linkPolicy", group, policyArgs, opts),
       });
-      return {
-        owner,
-        arns,
-        inline: config.retainInline
-          ? Link.getInclude<Permission>("aws.permission", args.link)
-          : selected.apply(({ ungrouped }) =>
-              Link.getInclude<Permission>("aws.permission", ungrouped),
-            ),
-        // The first grant of the first group, kept inline when nothing else
-        // is: IAM keeps an inline policy a deploy gives nothing in place of,
-        // and it would keep granting what's unlinked. It grants nothing the
-        // group's policy doesn't.
-        copy: selected.apply(({ permissions }) =>
-          permissions[groups[0]].slice(0, 1),
-        ),
-      };
     }
 
     function roleArgs(): iam.RoleArgs {

@@ -143,6 +143,34 @@ describe("WebFunction", () => {
     JSON.parse(resource(role).inputs.inlinePolicies[0].policy);
   const trustOf = (role: string) =>
     JSON.parse(resource(role).inputs.assumeRolePolicy);
+  // Linked resources with grants, and one without, for `linkPermissions`
+  const linkables = async () => {
+    const { Linkable } = await import("../../../src/components/linkable");
+    const { permission } = await import(
+      "../../../src/components/aws/permission"
+    );
+    return {
+      jobs: new Linkable("Jobs", {
+        properties: { url: "https://sqs/jobs" },
+        include: [
+          permission({
+            actions: ["sqs:SendMessage"],
+            resources: ["arn:aws:sqs:us-east-1:123456789012:jobs"],
+          }),
+        ],
+      }),
+      uploads: new Linkable("Uploads", {
+        properties: { name: "uploads" },
+        include: [
+          permission({
+            actions: ["s3:GetObject"],
+            resources: ["arn:aws:s3:::uploads/*"],
+          }),
+        ],
+      }),
+      settings: new Linkable("Settings", { properties: { size: 10 } }),
+    };
+  };
 
   // Each case deploys SST 4's WebFunction, then the same thing as SST 5's.
   // Everything SST 4's created has to be kept by SST 5's, with the same
@@ -211,6 +239,20 @@ describe("WebFunction", () => {
           new WebFunction(
             "Web",
             { entrypoint: "src/server.ts", link: [new Bucket("MyBucket")] },
+            opts,
+          );
+        },
+        // SST 4's managed link policies and their attachments (#312), kept
+        // by their names
+        "linked resources in managed policies": async (WebFunction, opts) => {
+          const { jobs, uploads, settings } = await linkables();
+          new WebFunction(
+            "Web",
+            {
+              entrypoint: "src/server.ts",
+              link: [jobs, uploads, settings],
+              linkPermissions: { managed: { Jobs: [jobs], Storage: [uploads] } },
+            },
             opts,
           );
         },
@@ -510,6 +552,8 @@ describe("WebFunction", () => {
       "codePublicAccessBlock",
       "endpoint",
       "function",
+      "linkPolicy",
+      "linkPolicyAttachment",
       "localLogGroup",
       "logGroup",
       "networkConnector",
@@ -1274,6 +1318,101 @@ describe("WebFunction", () => {
         expect(pulumi.reportOf("Web")).not.toHaveProperty("webFunction");
         expect(JSON.stringify(policyOf("WebRole"))).not.toContain("appsync");
       });
+    });
+  });
+
+  // As #312 does for SST 4's
+  describe("linkPermissions", () => {
+    it("attaches each group's policy with an attachment of its own, which the revision waits for", async () => {
+      const { jobs, uploads, settings } = await linkables();
+      const web = new WebFunction("Web", {
+        entrypoint: "src/server.ts",
+        link: [jobs, uploads, settings],
+        permissions: [{ actions: ["ses:SendEmail"], resources: ["*"] }],
+        linkPermissions: { managed: { Storage: [uploads], Jobs: [jobs] } },
+      });
+      await pulumi.settle();
+
+      expect(Object.keys(web.nodes.linkPolicy)).toEqual(["Jobs", "Storage"]);
+      const policies = ofType("aws:iam/policy:Policy");
+      expect(policies.map((r) => r.name)).toEqual([
+        "WebLinkPolicyJobs",
+        "WebLinkPolicyStorage",
+      ]);
+      expect(policies[0].inputs.name).toMatch(/WebLinkJobsPolicy/);
+      expect(policies[0].inputs.policy).toContain("sqs:SendMessage");
+      expect(policies[1].inputs.policy).toContain("s3:GetObject");
+
+      const attachments = ofType(
+        "aws:iam/rolePolicyAttachment:RolePolicyAttachment",
+      );
+      expect(attachments.map((r) => r.name)).toEqual([
+        "WebLinkPolicyAttachmentJobs",
+        "WebLinkPolicyAttachmentStorage",
+      ]);
+      // The role's list of managed policies is left alone
+      expect(resource("WebRole").inputs.managedPolicyArns).toBeUndefined();
+      for (const [i, attachment] of attachments.entries()) {
+        expect(pulumi.dependsOn(attachment.name, "WebRole")).toBe(true);
+        expect(pulumi.dependsOn(attachment.name, policies[i].name)).toBe(true);
+        expect(pulumi.dependsOn("WebRevision", attachment.name)).toBe(true);
+      }
+
+      const inline = JSON.stringify(policyOf("WebRole"));
+      expect(inline).toContain("ses:SendEmail");
+      expect(inline).toContain("logs:PutLogEvents");
+      expect(inline).not.toContain("sqs:SendMessage");
+      expect(inline).not.toContain("s3:GetObject");
+    });
+
+    it("keeps what's in no group inline, and every grant with retainInline", async () => {
+      const { jobs, uploads } = await linkables();
+      new WebFunction("Web", {
+        entrypoint: "src/server.ts",
+        link: [jobs, uploads],
+        linkPermissions: { managed: { Storage: [uploads] } },
+      });
+      new WebFunction("Kept", {
+        entrypoint: "src/server.ts",
+        link: [jobs, uploads],
+        linkPermissions: { managed: { Storage: [uploads] }, retainInline: true },
+      });
+      await pulumi.settle();
+
+      const inline = JSON.stringify(policyOf("WebRole"));
+      expect(inline).toContain("sqs:SendMessage");
+      expect(inline).not.toContain("s3:GetObject");
+      const kept = JSON.stringify(policyOf("KeptRole"));
+      expect(kept).toContain("sqs:SendMessage");
+      expect(kept).toContain("s3:GetObject");
+    });
+
+    it("refuses a role in existing, and a role transform that sets managedPolicyArns", async () => {
+      const { uploads } = await linkables();
+      const linkPermissions = { managed: { Storage: [uploads] } };
+      expect(
+        () =>
+          new WebFunction("Web", {
+            entrypoint: "src/server.ts",
+            link: [uploads],
+            linkPermissions,
+            existing: { role: "my-role" },
+          }),
+      ).toThrow(
+        /The "Web" web function is given a role, which it uses as it is, and "linkPermissions"/,
+      );
+      expect(
+        () =>
+          new WebFunction("Web", {
+            entrypoint: "src/server.ts",
+            link: [uploads],
+            linkPermissions,
+            transform: { role: { managedPolicyArns: [] } },
+          }),
+      ).toThrow(
+        /The "Web" web function can't set "managedPolicyArns" in "transform.role" with "linkPermissions"/,
+      );
+      await pulumi.settle();
     });
   });
 });

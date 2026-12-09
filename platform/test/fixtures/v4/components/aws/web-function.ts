@@ -35,6 +35,10 @@ import { rpc } from "../../../../../src/components/rpc/rpc";
 import { Function, FunctionArgs } from "./function";
 import { linkEncryptionKey } from "../../../../../src/components/aws/helpers/function-shared";
 import { RETENTION } from "../../../../../src/components/aws/logging";
+import {
+  createManagedLinkPermissions,
+  managedPolicyAttachments,
+} from "./helpers/managed-link-permissions";
 import { Permission, permission } from "../../../../../src/components/aws/permission";
 import { Vpc } from "./vpc";
 import { warnOnce } from "../../../../../src/util/warn";
@@ -92,6 +96,56 @@ export interface WebFunctionArgs {
    * ```
    */
   link?: FunctionArgs["link"];
+  /**
+   * Move the grants of selected linked resources into named customer-managed IAM
+   * policies, keeping the `Resource` bindings of every resource in `link`. This works
+   * as it does in `Function`.
+   *
+   * A role's inline policies share IAM's 10,240-character limit. A web function that
+   * links many resources can go over it. Each named group here becomes one managed
+   * policy, attached to the execution role. Other linked grants, `permissions`, and the
+   * grants SST adds for logs and `sst dev` stay inline. By default, all linked grants
+   * stay inline.
+   *
+   * Use stable names made of letters and numbers, and the same resource objects as in
+   * `link`. A resource can be in only one group. Policies aren't shared between
+   * functions.
+   *
+   * Each group is limited to IAM's 6,144 characters per managed policy. If a group's
+   * ARNs aren't known until deploy, it's checked at deploy, after the resources it
+   * links have been created. Split a large group into smaller named groups. A role can
+   * have 20 managed policies attached by default, adjustable up to 25.
+   *
+   * To switch without a gap in permissions, use two deploys.
+   *
+   * - **To opt in:** add the option with `retainInline: true` and deploy, so the
+   *   managed policies are attached while the inline grants stay. Then remove
+   *   `retainInline` and deploy.
+   * - **To opt out:** set `retainInline: true` and deploy, then remove the option
+   *   and deploy.
+   * - **To move resources between groups:** do the same, with `retainInline: true`
+   *   during the deploy that changes the groups.
+   *
+   * Each policy is attached with its own `aws.iam.RolePolicyAttachment`, so a policy
+   * the app attaches to `nodes.role` the same way stays attached. It can't be used with
+   * `managedPolicyArns` in `transform.role`, as a role that sets that list detaches
+   * every policy not in it.
+   *
+   * The deploy role needs permission to create, update and delete IAM managed policies,
+   * and to attach them to and detach them from roles.
+   *
+   * @default All linked grants are inline.
+   * @example
+   * ```js
+   * {
+   *   link: [jobs, events, realtime],
+   *   linkPermissions: {
+   *     managed: { Queues: [jobs, events] }
+   *   }
+   * }
+   * ```
+   */
+  linkPermissions?: FunctionArgs["linkPermissions"];
   /**
    * Permissions added to the execution role, in addition to linked resources.
    * @default `[]`
@@ -815,86 +869,119 @@ export class WebFunction extends Component implements Link.Linkable {
         },
         { parent: self },
       );
-    const role = new iam.Role(
-      ...transform(
-        args.transform?.role,
-        `${name}Role`,
-        {
-          assumeRolePolicy: iam.getPolicyDocumentOutput({
-            statements: [
-              {
-                actions: ["sts:AssumeRole", "sts:TagSession"],
-                principals: [
-                  { type: "Service", identifiers: ["lambda.amazonaws.com"] },
-                ],
-              },
-              ...(dev
-                ? [
-                    {
-                      actions: ["sts:AssumeRole"],
-                      principals: [
-                        {
-                          type: "AWS",
-                          identifiers: [
-                            getCallerIdentityOutput({}, opts).accountId,
-                          ],
-                        },
-                      ],
-                    },
-                  ]
-                : []),
-            ],
-          }).json,
-          inlinePolicies: [
+    const managedLinks = args.linkPermissions
+      ? createManagedLinkPermissions(name, args.link, args.linkPermissions, {
+          parent: self,
+        })
+      : undefined;
+    const [roleName, roleArgs, roleOpts] = transform(
+      args.transform?.role,
+      `${name}Role`,
+      {
+        assumeRolePolicy: iam.getPolicyDocumentOutput({
+          statements: [
             {
-              name: "inline",
-              policy: all([
-                args.permissions ?? [],
-                Link.getInclude<Permission>("aws.permission", args.link),
-                live ? Function.appsync() : undefined,
-              ]).apply(
-                ([permissions, links, appsync]) =>
-                  iam.getPolicyDocumentOutput({
-                    statements: [
-                      ...permissions,
-                      ...links,
-                      // the bridge talks to sst dev over AppSync
-                      ...(appsync
-                        ? [
-                            {
-                              actions: ["appsync:*"],
-                              resources: Function.appsyncResources(appsync),
-                            },
-                          ]
-                        : []),
+              actions: ["sts:AssumeRole", "sts:TagSession"],
+              principals: [
+                { type: "Service", identifiers: ["lambda.amazonaws.com"] },
+              ],
+            },
+            ...(dev
+              ? [
+                  {
+                    actions: ["sts:AssumeRole"],
+                    principals: [
                       {
-                        actions: ["logs:CreateLogStream", "logs:PutLogEvents"],
-                        resources: [
-                          interpolate`${logGroup.arn}:*`,
-                          ...(localLogGroup
-                            ? [interpolate`${localLogGroup.arn}:*`]
-                            : []),
+                        type: "AWS",
+                        identifiers: [
+                          getCallerIdentityOutput({}, opts).accountId,
                         ],
                       },
-                    ].map((item) => ({
-                      effect:
-                        ("effect" in item ? item.effect : "allow") === "deny"
-                          ? "Deny"
-                          : "Allow",
-                      actions: item.actions,
-                      resources: item.resources,
-                      conditions:
-                        "conditions" in item ? item.conditions : undefined,
-                    })),
-                  }).json,
-              ),
-            },
+                    ],
+                  },
+                ]
+              : []),
           ],
-        },
-        { parent: self },
-      ),
+        }).json,
+        inlinePolicies: [
+          {
+            name: "inline",
+            policy: all([
+              args.permissions ?? [],
+              // Unlike Function, this needs no managedLinks.fallback: the log
+              // grants below keep the policy from ever being empty, so the old
+              // one is always replaced and keeps no unlinked resource's grants.
+              managedLinks?.inline ??
+                Link.getInclude<Permission>("aws.permission", args.link),
+              live ? Function.appsync() : undefined,
+            ]).apply(
+              ([permissions, links, appsync]) =>
+                iam.getPolicyDocumentOutput({
+                  statements: [
+                    ...permissions,
+                    ...links,
+                    // the bridge talks to sst dev over AppSync
+                    ...(appsync
+                      ? [
+                          {
+                            actions: ["appsync:*"],
+                            resources: Function.appsyncResources(appsync),
+                          },
+                        ]
+                      : []),
+                    {
+                      actions: ["logs:CreateLogStream", "logs:PutLogEvents"],
+                      resources: [
+                        interpolate`${logGroup.arn}:*`,
+                        ...(localLogGroup
+                          ? [interpolate`${localLogGroup.arn}:*`]
+                          : []),
+                      ],
+                    },
+                  ].map((item) => ({
+                    effect:
+                      ("effect" in item ? item.effect : "allow") === "deny"
+                        ? "Deny"
+                        : "Allow",
+                    actions: item.actions,
+                    resources: item.resources,
+                    conditions:
+                      "conditions" in item ? item.conditions : undefined,
+                  })),
+                }).json,
+            ),
+          },
+        ],
+      },
+      { parent: self },
     );
+    // The link policies are attached one by one, so the role's list of managed
+    // policies stays unmanaged and a policy attached to it some other way, such as
+    // a RolePolicyAttachment in the app, stays attached. A role that sets the list
+    // detaches every policy not in it, so the two can't be combined.
+    if (managedLinks && roleArgs.managedPolicyArns !== undefined)
+      throw new VisibleError(
+        `The "${name}" WebFunction can't set "managedPolicyArns" in "transform.role" with "linkPermissions": the role would detach the link policies. Attach other policies with an "aws.iam.RolePolicyAttachment" on "nodes.role" instead.`,
+      );
+    const role = new iam.Role(roleName, roleArgs, roleOpts);
     this.role = role;
+    // Each attachment takes its policy's ARN, so Pulumi deletes it, detaching the
+    // policy, before the policy, and opting out or removing the stage doesn't fail
+    // with DeleteConflict.
+    const linkAttachments = args.linkPermissions
+      ? managedPolicyAttachments(
+          name,
+          Object.keys(args.linkPermissions.managed).sort(),
+          "WebFunction",
+        ).map(
+          (group, i) =>
+            new iam.RolePolicyAttachment(
+              `${name}Link${group}PolicyAttachment`,
+              { role: role.name, policyArn: managedLinks!.policies[i].arn },
+              { parent: self },
+            ),
+        )
+      : [];
 
     // The local server's URL in sst dev. Live, `url` is the endpoint's instead.
     let localUrl: Output<string> | undefined;
@@ -962,7 +1049,8 @@ export class WebFunction extends Component implements Link.Linkable {
           }),
           aws: { role: role.arn },
         },
-        { parent: self },
+        // the local server runs with the role as soon as it starts
+        { parent: self, dependsOn: linkAttachments },
       );
       if (!live) {
         this.registerOutputs({ _hint: this.url });
@@ -1076,7 +1164,8 @@ export class WebFunction extends Component implements Link.Linkable {
         },
         {
           parent: self,
-          dependsOn: [codeBucketPolicy],
+          // a revision serves with the role as soon as it's deployed
+          dependsOn: [codeBucketPolicy, ...linkAttachments],
           deleteBeforeReplace: false,
         },
       ),

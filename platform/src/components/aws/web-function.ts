@@ -26,6 +26,7 @@ import {
 import {
   type ComponentArgs,
   component,
+  many,
   named,
   optional,
 } from "../parts-component";
@@ -45,6 +46,7 @@ import {
 } from "../args";
 import { callBinary } from "../rpc/binary";
 import { inlinePolicies, noPermissionsFor } from "./helpers/iam";
+import { createLinkPolicies } from "./helpers/link-policies";
 import { linkEncryptionKey } from "./helpers/function-shared";
 import { RETENTION } from "./logging";
 import { Permission, permission } from "./permission";
@@ -74,6 +76,15 @@ const parts = {
    * the bridge use AppSync, which it reaches `sst dev` through.
    */
   role: iam.Role,
+  /**
+   * The managed policy of each group in `linkPermissions.managed`, by the group's name.
+   */
+  linkPolicy: many(iam.Policy),
+  /**
+   * What attaches each group's policy in `linkPermissions.managed` to the role, by the
+   * group's name.
+   */
+  linkPolicyAttachment: many(iam.RolePolicyAttachment),
   /**
    * The S3 bucket the code is uploaded to. Lambda reads a revision's code by its version,
    * so the bucket is versioned, and only the web function's revisions can read it.
@@ -228,6 +239,56 @@ export interface WebFunctionArgs extends ComponentArgs<typeof parts> {
    * ```
    */
   permissions?: FunctionArgs["permissions"];
+  /**
+   * Move the grants of selected linked resources into named customer-managed IAM
+   * policies, keeping the `Resource` bindings of every resource in `link`. This works
+   * as it does in `Function`. It has to be a plain value, and so do its group names.
+   *
+   * A role's inline policies share IAM's 10,240-character limit. A web function that
+   * links many resources can go over it. Each named group here becomes one managed
+   * policy, attached to the execution role. Other linked grants, `permissions`, and the
+   * grants SST adds for logs and `sst dev` stay inline. By default, all linked grants
+   * stay inline.
+   *
+   * Use stable names made of letters and numbers, and the same resource objects as in
+   * `link`. A resource can be in only one group. Policies aren't shared between
+   * functions.
+   *
+   * Each group is limited to IAM's 6,144 characters per managed policy. If a group's
+   * ARNs aren't known until deploy, it's checked at deploy, after the resources it
+   * links have been created. Split a large group into smaller named groups. A role can
+   * have 20 managed policies attached by default, adjustable up to 25.
+   *
+   * To switch without a gap in permissions, use two deploys.
+   *
+   * - **To opt in:** add the option with `retainInline: true` and deploy, so the
+   *   managed policies are attached while the inline grants stay. Then remove
+   *   `retainInline` and deploy.
+   * - **To opt out:** set `retainInline: true` and deploy, then remove the option
+   *   and deploy.
+   * - **To move resources between groups:** do the same, with `retainInline: true`
+   *   during the deploy that changes the groups.
+   *
+   * Each policy is attached with its own `aws.iam.RolePolicyAttachment`, so a policy
+   * the app attaches to `nodes.role` the same way stays attached. It can't be used with
+   * `managedPolicyArns` in `transform.role`, as a role that sets that list detaches
+   * every policy not in it, nor with a role in `existing`, which is used as it is.
+   *
+   * The deploy role needs permission to create, update and delete IAM managed policies,
+   * and to attach them to and detach them from roles.
+   *
+   * @default All linked grants are inline.
+   * @example
+   * ```js
+   * {
+   *   link: [jobs, events, realtime],
+   *   linkPermissions: {
+   *     managed: { Queues: [jobs, events] }
+   *   }
+   * }
+   * ```
+   */
+  linkPermissions?: FunctionArgs["linkPermissions"];
   /**
    * Configure esbuild and dependencies, as with `Function`. When `sourcemap` is `true`,
    * source maps are included in the deployment package; they aren't uploaded separately
@@ -831,6 +892,23 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
     ] as const)
       for (const key of keys) notAnExistingPart(existing, key, owner, instead);
     noPermissionsFor(existing.role, args.permissions, "role", owner);
+    const linkConfig = plain(args.linkPermissions, option("linkPermissions"));
+    if (linkConfig !== undefined && existing.role !== undefined)
+      throw new VisibleError(
+        `The "${name}" web function is given a role, which it uses as it is, and "linkPermissions", which change its role. Attach the policies to the role itself.`,
+      );
+    // A role that sets its list of managed policies detaches every policy not
+    // in it, the link policies too
+    const roleTransform = args.transform?.role;
+    if (
+      linkConfig !== undefined &&
+      roleTransform &&
+      typeof roleTransform === "object" &&
+      "managedPolicyArns" in roleTransform
+    )
+      throw new VisibleError(
+        `The "${name}" web function can't set "managedPolicyArns" in "transform.role" with "linkPermissions": the role would detach the link policies. Attach other policies with their own "aws.iam.RolePolicyAttachment".`,
+      );
 
     const isBuilt = "It's what the code is built from.";
     const entrypoint = plain(args.entrypoint, option("entrypoint"), isBuilt);
@@ -964,6 +1042,25 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
           },
           { ignoreChanges: ["name"] },
         );
+    // `linkPermissions`: a managed policy for each group, and what stays
+    // inline, as #312 does for SST 4's
+    const linked =
+      linkConfig === undefined
+        ? undefined
+        : createLinkPolicies({
+            name,
+            owner,
+            link: args.link,
+            config: linkConfig,
+            option,
+            parent: this,
+            part: (group, policyArgs, opts) =>
+              this.part("linkPolicy", group, policyArgs, opts),
+          });
+    if (linked && linked.groups.length > 25)
+      throw new VisibleError(
+        `The role of ${owner} would have ${linked.groups.length} managed policies, and IAM takes 25 at most. Put the links in fewer groups.`,
+      );
     const role = this.part("role", {
       assumeRolePolicy: iam.getPolicyDocumentOutput(
         {
@@ -999,7 +1096,10 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
       inlinePolicies: inlinePolicies(
         [
           args.permissions,
-          Link.getInclude<Permission>("aws.permission", args.link),
+          // Unlike a `Function`'s, this needs no copy of a grouped grant: the
+          // log grants below keep the inline policy from ever being empty
+          linked?.inline ??
+            Link.getInclude<Permission>("aws.permission", args.link),
           // With `dev.live`, the bridge reaches `sst dev` through the
           // stage's transport
           live ? output(devStub()).apply((stub) => stub.permissions) : [],
@@ -1016,6 +1116,15 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
         this,
       ),
     });
+    // Each group's policy is attached by an attachment of its own, which
+    // takes the policy's ARN: it's deleted, detaching the policy, before the
+    // policy is, and the role's list of managed policies is left alone
+    const linkAttachments = (linked?.groups ?? []).map((group, i) =>
+      this.part("linkPolicyAttachment", group, {
+        role: role.name,
+        policyArn: linked!.policies[i].arn,
+      }),
+    );
 
     // In `sst dev`, the server runs on the user's machine, as the role, in
     // place of the web function, or with `dev.live` behind it
@@ -1176,8 +1285,13 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
           },
         },
       },
-      // The new revision is created before the endpoint moves to it
-      { dependsOn: [codeBucketPolicy], deleteBeforeReplace: false },
+      // The new revision is created before the endpoint moves to it. It serves
+      // with the role as soon as it's deployed, so with the link policies
+      // attached.
+      {
+        dependsOn: [codeBucketPolicy, ...linkAttachments],
+        deleteBeforeReplace: false,
+      },
     );
     const endpoint = this.part("endpoint", {
       functionName: fn.functionName,
