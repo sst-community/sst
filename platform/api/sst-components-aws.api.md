@@ -1209,16 +1209,16 @@ class Choice extends State {
     // (undocumented)
     protected args: ChoiceArgs;
     // @internal (undocumented)
-    assertStateNameUnique(states?: Map<string, State>): void;
+    assertStateNameUnique(states?: Map<string, State>, path?: State[]): void;
     // @internal (undocumented)
-    assertStateNotReused(states?: Map<State, string>, graphId?: string): void;
+    assertStateNotReused(states?: Map<State, string>, graphId?: string, path?: State[]): void;
     // @internal (undocumented)
     getEnds(seen?: Set<State>): State[];
     // @internal (undocumented)
-    getPermissions(opts?: ComponentResourceOptions): FunctionPermissionArgs[];
+    getPermissions(opts?: ComponentResourceOptions, path?: State[]): FunctionPermissionArgs[];
     otherwise(next: State): this;
     // @internal (undocumented)
-    serialize(): {};
+    serialize(path?: State[]): Record<string, any>;
     // (undocumented)
     protected toJSON(): {
         End: undefined;
@@ -2488,7 +2488,7 @@ class Map_2 extends State implements Nextable, Failable {
     protected args: MapArgs;
     catch(state: State, args?: CatchArgs): this;
     // @internal (undocumented)
-    getPermissions(opts?: ComponentResourceOptions): FunctionPermissionArgs[];
+    getPermissions(opts?: ComponentResourceOptions, path?: State[]): FunctionPermissionArgs[];
     next<T extends State>(state: T): T;
     retry(args?: RetryArgs): this;
     protected toJSON(): {
@@ -2976,7 +2976,7 @@ class Parallel extends State implements Nextable, Failable {
     branch(branch: State): this;
     catch(state: State, args?: CatchArgs): this;
     // @internal (undocumented)
-    getPermissions(opts?: ComponentResourceOptions): FunctionPermissionArgs[];
+    getPermissions(opts?: ComponentResourceOptions, path?: State[]): FunctionPermissionArgs[];
     next<T extends State>(state: T): T;
     retry(args?: RetryArgs): this;
     protected toJSON(): {
@@ -4887,9 +4887,9 @@ abstract class State {
     // (undocumented)
     protected args: StateArgs;
     // @internal
-    assertStateNameUnique(states?: Map<string, State>): void;
+    assertStateNameUnique(states?: Map<string, State>, path?: State[]): void;
     // @internal
-    assertStateNotReused(states?: Map<State, string>, graphId?: string): void;
+    assertStateNotReused(states?: Map<State, string>, graphId?: string, path?: State[]): void;
     // (undocumented)
     protected _catches?: {
         next: State;
@@ -4904,7 +4904,7 @@ abstract class State {
     // @internal (undocumented)
     getHead(): State;
     // @internal
-    getPermissions(opts?: ComponentResourceOptions): FunctionPermissionArgs[];
+    getPermissions(opts?: ComponentResourceOptions, path?: State[]): FunctionPermissionArgs[];
     // @internal (undocumented)
     getRoot(): State;
     // @internal (undocumented)
@@ -4918,7 +4918,7 @@ abstract class State {
     // (undocumented)
     protected _retries?: RetryArgs[];
     // @internal
-    serialize(): Record<string, any>;
+    serialize(path?: State[]): Record<string, any>;
     // (undocumented)
     protected toJSON(): Record<string, any>;
 }
@@ -5241,7 +5241,7 @@ class Task_2 extends State implements Nextable, Failable {
     protected args: TaskArgs_2;
     catch(state: State, args?: CatchArgs): this;
     // @internal (undocumented)
-    getPermissions(opts?: ComponentResourceOptions): FunctionPermissionArgs[];
+    getPermissions(opts?: ComponentResourceOptions, path?: State[]): FunctionPermissionArgs[];
     next<T extends State>(state: T): T;
     retry(args?: RetryArgs): this;
     protected toJSON(): {
