@@ -168,11 +168,7 @@ describe("Cluster", () => {
             new SidedService("MyService", { cluster, image: "nginx:latest" });
             new SidedTask("MyTask", { cluster, image: "nginx:latest" });
           },
-          // SST 4's Service's dev command, which SST 5's reports itself
-          unclaimed: [
-            "sst:sst:DevCommand::MyServiceDev",
-            "sst:sst:Version::MyClusterVersion",
-          ],
+          unclaimed: ["sst:sst:Version::MyClusterVersion"],
           check: () => {
             expect(resource("MyServiceService").inputs.cluster).toBe(
               "arn:aws:mock:us-east-1:123456789012:MyClusterCluster",
@@ -198,10 +194,7 @@ describe("Cluster", () => {
             );
             new SidedService("MyService", { cluster, image: "nginx:latest" });
           },
-          unclaimed: [
-            "sst:sst:DevCommand::MyServiceDev",
-            "sst:sst:Version::MyClusterVersion",
-          ],
+          unclaimed: ["sst:sst:Version::MyClusterVersion"],
         },
       },
     });
@@ -246,9 +239,8 @@ describe("Cluster", () => {
       );
 
       expect(result).toEqual({
-        // Neither has anything in AWS behind it
+        // SST 4's version markers, with nothing in AWS behind them
         unclaimed: [
-          "sst:sst:DevCommand::MyServiceDev",
           "sst:sst:Version::MyClusterVersion",
           "sst:sst:Version::MyVpcVersion",
         ],

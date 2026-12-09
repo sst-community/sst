@@ -136,7 +136,8 @@ const parts = () => ({
   autoScalingRequestCountPolicy: optional(appautoscaling.Policy),
   /**
    * What `sst dev` runs in place of each container that has a `dev.command`, by the
-   * container's name.
+   * container's name. With `containers` and none of them with a `dev.command`, what it
+   * runs for the service's own `dev.command`, by the service's name.
    */
   devCommand: many(DevCommand),
 });
@@ -959,6 +960,10 @@ export interface ServiceArgs
    * `dev.command` and it'll be started locally in a separate tab in the
    * `sst dev` multiplexer. Read more about [`sst dev`](/docs/reference/cli/#dev).
    *
+   * With `containers`, set a `dev.command` on each container that runs locally. Or set
+   * `dev.command` here, with none on the containers, to run the service as a whole in
+   * one pane, named after it.
+   *
    * The command runs as the task role. So that the CLI can assume it, the task role trusts
    * your AWS account in `sst dev`. Any IAM user or role in the account whose policies allow
    * `sts:AssumeRole` on it can then assume it too.
@@ -1425,9 +1430,13 @@ export interface ServiceArgs
  * - A domain with `dns: false` and no `cert` is refused. There's nothing to validate a
  *   certificate with.
  * - With `containers`, the top-level `image`, `command`, `entrypoint`, `logging`,
- *   `environment`, `environmentFiles`, `volumes`, `ssm` and `health`, and `dev.command`,
- *   `dev.autostart` and `dev.directory`, are refused: set them on each container.
- *   SST 4's `Service` refused some of them and dropped the others.
+ *   `environment`, `environmentFiles`, `volumes`, `ssm` and `health` are refused: set
+ *   them on each container. SST 4's `Service` refused some of them and dropped the
+ *   others.
+ * - With `containers`, a top-level `dev.command` runs the service as a whole when none
+ *   of the containers has a `dev.command`, as SST 4's does from 4.26.0. Next to a
+ *   container's, it's refused, where SST 4's `Service` dropped it, and so are
+ *   `dev.autostart` and `dev.directory` without it.
  * - A container's own `environmentFiles` are granted to the execution role, which
  *   SST 4's `Service` left out. A service whose containers have them gets its execution
  *   role updated in place when you switch.
@@ -1463,9 +1472,9 @@ export interface ServiceArgs
  *   definition's `runtimePlatform`, with an object in `transform`, the rest of it is kept.
  *
  * One thing changes on the first deploy, and nothing in AWS: what `sst dev` runs for each
- * container is kept inside the service now, so it's listed as removed and created again.
- * It's created only for a container with a `dev.command`: `sst dev` ran nothing for one
- * without.
+ * container, or for the service as a whole, is kept inside the service now, so it's listed
+ * as removed and created again. It's created only where there's a `dev.command` to run:
+ * `sst dev` ran nothing for a container without one.
  *
  * ---
  *
@@ -1698,10 +1707,28 @@ export class Service extends component("sst:aws:Service", parts) {
         aws: { role: runsAs },
       });
     }
+    // With `containers`, the service's own command runs it as a whole, in a
+    // pane named after it, as SST 4's does from 4.26.0. It's refused next to a
+    // container's, so it's the only one.
+    const own = args.containers ? args.dev || undefined : undefined;
+    if (own?.command) {
+      devCommands++;
+      this.part("devCommand", name, {
+        link: args.link,
+        dev: {
+          command: own.command,
+          title: name,
+          autostart: own.autostart,
+          directory: own.directory,
+        },
+        environment: { AWS_REGION: region },
+        aws: { role: runsAs },
+      });
+    }
     if (!devCommands)
       notCreated(
         ["devCommand"],
-        `It's only created for a container with a "dev.command".`,
+        `It's only created for a container with a "dev.command", or with "containers" for the service's own.`,
       );
 
     if (dev) {

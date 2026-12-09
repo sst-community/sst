@@ -1049,17 +1049,22 @@ export type ServiceDev =
       /**
        * The command that `sst dev` runs to start this in dev mode. This is the command you run
        * when you want to run your service locally.
+       *
+       * With `containers`, it runs the service as a whole, in a pane named after it, when
+       * none of the containers has a `dev.command` of its own. Next to one, it isn't an
+       * option: set it in the `dev` of each container.
        */
       command?: Input<string>;
       /**
        * Configure if you want to automatically start this when `sst dev` starts. You can still
-       * start it manually later.
+       * start it manually later. With `containers`, it's only an option next to `command`.
        * @default `true`
        */
       autostart?: Input<boolean>;
       /**
-       * Change the directory from where the `command` is run.
-       * @default Uses the `image.dockerfile` path
+       * Change the directory from where the `command` is run. With `containers`, it's only
+       * an option next to `command`.
+       * @default Uses the `image.context` path. With `containers`, the project root.
        */
       directory?: Input<string>;
     };
@@ -1122,13 +1127,6 @@ export function containersOf(
       ...(type === "service" ? ["health"] : []),
     ])
       notAnOption(args, key, `Set it on each container.`, owner);
-    // `dev: false` is the service's, and so is the URL it has in `sst dev`
-    const dev = args.dev || {};
-    for (const key of ["command", "autostart", "directory"] as const)
-      if (type === "service" && dev[key] !== undefined)
-        throw new VisibleError(
-          `"dev.${key}" isn't an option for ${owner}. Set it in the "dev" of each container.`,
-        );
   }
 
   if (!containers)
@@ -1148,12 +1146,48 @@ export function containersOf(
       },
     ];
 
-  return containers.map((container, i) => {
+  const checked = containers.map((container, i) => {
     const what = `ontainer ${i + 1} of the "${name}" ${type}`;
     plain(container, `C${what}`);
     plain(container.name, `The "name" of c${what}`);
     return container;
   });
+  if (type === "service") checkServiceDev(args.dev, checked, name);
+  return checked;
+}
+
+/**
+ * Check a service's top-level `dev` next to its `containers`. Its `command`
+ * runs the service as a whole, in a pane of its own, when no container has a
+ * `dev.command`, as SST 4's does from 4.26.0. Next to a container's it would
+ * never run, and `autostart` and `directory` are only for it.
+ */
+function checkServiceDev(
+  dev: ServiceDev | undefined,
+  containers: Container[],
+  name: string,
+) {
+  // `dev: false` is the service's, and so is the URL it has in `sst dev`
+  const settings = dev || {};
+  const owner = `the "${name}" service, which has "containers"`;
+  const withCommand = containers.find((container) => {
+    const own = plain(
+      container.dev,
+      `The "dev" of the "${container.name}" container of the "${name}" service`,
+    );
+    return own && own.command;
+  });
+  for (const key of ["command", "autostart", "directory"] as const) {
+    if (settings[key] === undefined) continue;
+    if (withCommand)
+      throw new VisibleError(
+        `"dev.${key}" isn't an option for ${owner}: its "${withCommand.name}" container has a "dev.command" of its own, and only the containers' commands run. Set it in the "dev" of each container.`,
+      );
+    if (key !== "command" && !settings.command)
+      throw new VisibleError(
+        `"dev.${key}" isn't an option for ${owner} and no "dev.command": it's for the pane that command runs. Set "dev.command" too, or set it in the "dev" of each container.`,
+      );
+  }
 }
 
 /**

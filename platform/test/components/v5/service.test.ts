@@ -202,13 +202,12 @@ describe("Service", () => {
 
   // Each case deploys the 4.x Service, then the same thing as the V5 one.
   // Everything the 4.x one created has to be kept by the V5 one, with the same
-  // inputs. What `sst dev` runs for a container was kept at the top of the
+  // inputs. What `sst dev` runs for a container with a command was kept at the top of the
   // app, with nothing in AWS behind it. The V5 one keeps it inside the service.
   describe("takes over a deployed Service", () => {
     pulumi.takeoverCases({
       original: () => OriginalService,
       v5: () => Service,
-      unclaimed: [`${DEV_COMMAND}::MyServiceDev`],
       // The 4.x Service's load balancer depends on the ECS cluster, which it
       // has nothing to do with
       needlessOrder: /^MyServiceLoadBalancer before MyClusterCluster$/,
@@ -245,40 +244,44 @@ describe("Service", () => {
             opts,
           );
         },
-        "what the container runs with": (Service, opts) => {
-          new Service(
-            "MyService",
-            {
-              cluster: cluster(),
-              image: "nginx:latest",
-              command: ["node", "index.js"],
-              entrypoint: ["/usr/bin/tini", "--"],
-              environment: { STAGE: "test", LEVEL: "debug" },
-              environmentFiles: ["arn:aws:s3:::my-bucket/my-env-file.env"],
-              ssm: {
-                API_KEY: "arn:aws:ssm:us-east-1:123456789012:parameter/key",
-              },
-              logging: { retention: "1 week", name: "/custom/service" },
-              health: {
-                command: [
-                  "CMD-SHELL",
-                  "curl -f http://localhost:3000/ || exit 1",
-                ],
-                startPeriod: "60 seconds",
-                timeout: "5 seconds",
-                interval: "30 seconds",
-                retries: 3,
-              },
-              permissions: [
-                {
-                  actions: ["s3:GetObject"],
-                  resources: ["arn:aws:s3:::my-bucket/*"],
+        "what the container runs with": {
+          create: (Service, opts) => {
+            new Service(
+              "MyService",
+              {
+                cluster: cluster(),
+                image: "nginx:latest",
+                command: ["node", "index.js"],
+                entrypoint: ["/usr/bin/tini", "--"],
+                environment: { STAGE: "test", LEVEL: "debug" },
+                environmentFiles: ["arn:aws:s3:::my-bucket/my-env-file.env"],
+                ssm: {
+                  API_KEY: "arn:aws:ssm:us-east-1:123456789012:parameter/key",
                 },
-              ],
-              dev: { command: "node dev.js", directory: "packages/app" },
-            },
-            opts,
-          );
+                logging: { retention: "1 week", name: "/custom/service" },
+                health: {
+                  command: [
+                    "CMD-SHELL",
+                    "curl -f http://localhost:3000/ || exit 1",
+                  ],
+                  startPeriod: "60 seconds",
+                  timeout: "5 seconds",
+                  interval: "30 seconds",
+                  retries: 3,
+                },
+                permissions: [
+                  {
+                    actions: ["s3:GetObject"],
+                    resources: ["arn:aws:s3:::my-bucket/*"],
+                  },
+                ],
+                dev: { command: "node dev.js", directory: "packages/app" },
+              },
+              opts,
+            );
+          },
+          // What `sst dev` runs, which SST 4 kept at the top of the app
+          unclaimed: [`${DEV_COMMAND}::MyServiceDev`],
         },
         "linked resources": (Service, opts) => {
           new Service(
@@ -377,10 +380,6 @@ describe("Service", () => {
               opts,
             );
           },
-          unclaimed: [
-            `${DEV_COMMAND}::MyServiceappDev`,
-            `${DEV_COMMAND}::MyServiceworkerDev`,
-          ],
         },
         "a service that waits, with a port in the registry": (
           Service,
@@ -648,10 +647,6 @@ describe("Service", () => {
               opts,
             );
           },
-          unclaimed: [
-            `${DEV_COMMAND}::MyServiceadmin-panelDev`,
-            `${DEV_COMMAND}::MyServiceappDev`,
-          ],
           check: () =>
             expect(
               pulumi.resources.filter(
@@ -766,10 +761,6 @@ describe("Service", () => {
               opts,
             );
           },
-          unclaimed: [
-            `${DEV_COMMAND}::MyServiceadmin-panelDev`,
-            `${DEV_COMMAND}::MyServiceappDev`,
-          ],
         },
         "a load balancer it shares, referenced by its ARN": {
           create: (Service, opts) => {
@@ -1229,7 +1220,6 @@ describe("Service", () => {
         expect(result.changed).toEqual([]);
         // SST 4's version markers, of the cluster and the VPC too
         expect(result.unclaimed.sort()).toEqual([
-          `${DEV_COMMAND}::MyServiceDev`,
           "sst:sst:Version::MyClusterVersion",
           "sst:sst:Version::MyVpcVersion",
         ]);
@@ -1323,8 +1313,6 @@ describe("Service", () => {
       const result = pulumi.takeover(original);
       expect(result.changed).toEqual([]);
       expect(result.unclaimed.sort()).toEqual([
-        `${DEV_COMMAND}::MyServiceadmin-panelDev`,
-        `${DEV_COMMAND}::MyServiceappDev`,
         "sst:sst:Version::MyClusterVersion",
         "sst:sst:Version::MyVpcVersion",
       ]);
@@ -1340,10 +1328,10 @@ describe("Service", () => {
     pulumi.takeoverCases({
       original: () => OriginalService,
       v5: () => Service,
-      unclaimed: [`${DEV_COMMAND}::MyServiceDev`],
       needlessOrder: /^MyServiceLoadBalancer before MyClusterCluster$/,
       cases: {
         "a service with a command to run": {
+          unclaimed: [`${DEV_COMMAND}::MyServiceDev`],
           create: (Service, opts) => {
             new Service(
               "MyService",
@@ -1491,6 +1479,45 @@ describe("Service", () => {
       expect(() => service.nodes.cloudmapService).toThrow(/in `sst dev`/);
       expect(() => service.nodes.listener).toThrow(/in `sst dev`/);
       expect(pulumi.outputsOf("MyService")).toEqual({});
+    });
+
+    // As SST 4's does from 4.26.0 (#267)
+    it("runs the service's own command when none of its containers has one", async () => {
+      const create = (Service: ServiceClass) =>
+        new Service("MyService", {
+          cluster: cluster(),
+          containers: [
+            { name: "app", image: { context: app } },
+            { name: "sidecar", image: "nginx:latest" },
+          ],
+          link: [new Bucket("MyBucket")],
+          dev: {
+            command: output("npm run dev"),
+            autostart: false,
+            directory: "packages/web",
+          },
+        });
+
+      create(OriginalService);
+      await pulumi.settle();
+      const original = devCommands();
+
+      pulumi.reset();
+      const service = create(Service) as InstanceType<typeof Service>;
+      await pulumi.settle();
+      expect(devCommands()).toEqual(original);
+      expect(devCommands()).toEqual({
+        MyService: {
+          title: "MyService",
+          command: "npm run dev",
+          autostart: false,
+          directory: "packages/web",
+          links: ["MyBucket"],
+          environment: { AWS_REGION: "us-east-1" },
+          aws: { role: mockArn("MyServiceTaskRole") },
+        },
+      });
+      expect(Object.keys(service.nodes.devCommand)).toEqual(["MyService"]);
     });
 
     it("has a placeholder for the URL of a load balancer", async () => {
@@ -2326,14 +2353,32 @@ describe("Service", () => {
       ).toThrow(
         `"entrypoint" isn't an option for the "MyService" service, which has "containers". Set it on each container.`,
       );
+      // The service's own command would never run next to a container's, and
+      // what it's started with is only for it
       expect(
         create({
           image: undefined,
           dev: { command: "npm run dev" },
+          containers: [
+            { name: "app", image: "nginx:latest" },
+            {
+              name: "admin",
+              image: "nginx:latest",
+              dev: { command: "node admin.js" },
+            },
+          ],
+        }),
+      ).toThrow(
+        `"dev.command" isn't an option for the "MyService" service, which has "containers": its "admin" container has a "dev.command" of its own, and only the containers' commands run. Set it in the "dev" of each container.`,
+      );
+      expect(
+        create({
+          image: undefined,
+          dev: { autostart: false },
           containers: [{ name: "app", image: "nginx:latest" }],
         }),
       ).toThrow(
-        `"dev.command" isn't an option for the "MyService" service, which has "containers". Set it in the "dev" of each container.`,
+        `"dev.autostart" isn't an option for the "MyService" service, which has "containers" and no "dev.command": it's for the pane that command runs. Set "dev.command" too, or set it in the "dev" of each container.`,
       );
     });
 
@@ -2561,7 +2606,7 @@ describe("Service", () => {
       refused(
         {},
         "devCommand",
-        `It's only created for a container with a "dev.command".`,
+        `It's only created for a container with a "dev.command", or with "containers" for the service's own.`,
       );
     });
 

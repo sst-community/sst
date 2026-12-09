@@ -898,7 +898,14 @@ describe("the lab's VPC groups, as v4.23.1 deployed them", () => {
 
   it("is what the 4.x components deploy", () => {
     const { deployed } = run;
-    expect(deployed.unclaimed).toEqual([]);
+    // Since v4.23.1, a service makes nothing for `sst dev` to run for a
+    // container without a command (#267, 4.26.0), where it made a component
+    // with nothing in AWS behind it. These services have none, so 4.28.0's
+    // deploy deletes them.
+    expect(deployed.unclaimed).toEqual([
+      "sst:sst:DevCommand::OnSharedDev",
+      "sst:sst:DevCommand::WebDev",
+    ]);
     expect(deployed.created).toEqual([]);
     expect(deployed.changed).toEqual([]);
     expect(deployed.unordered).toEqual([]);
@@ -909,12 +916,6 @@ describe("the lab's VPC groups, as v4.23.1 deployed them", () => {
   it("is taken over by the V5 components", () => {
     const { result } = run;
     expect(result.unclaimed).toEqual([
-      // What `sst dev` runs for a service was kept at the top of the app,
-      // with nothing in AWS behind it. The V5 one keeps it inside the
-      // service, for a container with a command: these have none, and `sst
-      // dev` ran nothing for them.
-      "sst:sst:DevCommand::OnSharedDev",
-      "sst:sst:DevCommand::WebDev",
       // 4.x's version markers, with nothing in AWS behind them
       "sst:sst:Version::ClusterVersion",
       "sst:sst:Version::NetVersion",

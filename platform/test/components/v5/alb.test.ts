@@ -284,8 +284,6 @@ describe("Alb", () => {
               },
             });
           },
-          // SST 4's Service's dev command, which SST 5's reports itself
-          unclaimed: ["sst:sst:DevCommand::MyServiceDev"],
           check: () =>
             expect(
               resource("MyServiceListenerRuleHTTP80P100").inputs.listenerArn,
@@ -310,8 +308,6 @@ describe("Alb", () => {
               },
             });
           },
-          // SST 4's Service's dev command, which SST 5's reports itself
-          unclaimed: ["sst:sst:DevCommand::MyServiceDev"],
           check: () =>
             // The listener is looked up on the load balancer
             expect(resource("MyAlbListenerHTTPS443")).toMatchObject({

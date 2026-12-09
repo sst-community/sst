@@ -955,6 +955,7 @@ export const rules: Rule[] = [
         obj: ts.ObjectLiteralExpression | undefined,
         keys: string[],
         at = "",
+        why = "SST 4 didn't apply it with `containers`",
       ) => {
         for (const key of keys) {
           const p = prop(obj, key);
@@ -963,7 +964,7 @@ export const rules: Rule[] = [
           ctx.change(
             p,
             "fargate-containers",
-            `\`${c}\`'s \`${at}${key}\` next to \`containers\` is removed: SST 4 didn't apply it with \`containers\`. Set it on each container to apply it`,
+            `\`${c}\`'s \`${at}${key}\` next to \`containers\` is removed: ${why}. Set it on each container to apply it`,
           );
         }
       };
@@ -978,11 +979,32 @@ export const rules: Rule[] = [
         "ssm",
         ...(c === "Service" ? ["health"] : []),
       ]);
-      if (c === "Service")
+      // A top-level `dev.command` runs the service as a whole when no
+      // container has a `dev.command`, as SST 4's does from 4.26.0. Next to
+      // one, SST 4 ran only the containers', and SST 5 refuses it.
+      const dev = objectProp(args, "dev");
+      const settings = ["command", "autostart", "directory"];
+      if (c !== "Service" || !settings.some((key) => prop(dev, key))) return;
+      const own = containerRunsOwn(args);
+      if (own === undefined)
+        ctx.note(
+          prop(args, "dev")!,
+          "fargate-containers",
+          "With `containers`, a `Service`'s `dev.command` runs only when no container has a `dev.command`, and SST 5 refuses it, with `dev.autostart` and `dev.directory`, next to one. Check the containers.",
+        );
+      else if (own)
         ignored(
-          objectProp(args, "dev"),
-          ["command", "autostart", "directory"],
+          dev,
+          settings,
           "dev.",
+          "SST 4 ran each container's own `dev.command`",
+        );
+      else if (!prop(dev, "command"))
+        ignored(
+          dev,
+          ["autostart", "directory"],
+          "dev.",
+          "SST 4 applied it only with `dev.command`",
         );
     }),
   })),
@@ -1404,6 +1426,37 @@ function loadBalancer(ctx: FileContext, args: ts.ObjectLiteralExpression) {
       "A `Service` rule's `path` is `conditions.path`",
     );
   }
+}
+
+// Whether a container in a Service's `containers` has a `dev.command` of its
+// own. Undefined when the code doesn't say: the list or a container isn't
+// written out.
+function containerRunsOwn(args: ts.ObjectLiteralExpression) {
+  const list = prop(args, "containers");
+  if (
+    !list ||
+    !ts.isPropertyAssignment(list) ||
+    !ts.isArrayLiteralExpression(list.initializer)
+  )
+    return undefined;
+  let unknown = false;
+  for (const container of list.initializer.elements) {
+    if (!ts.isObjectLiteralExpression(container)) {
+      unknown = true;
+      continue;
+    }
+    const dev = prop(container, "dev");
+    if (!dev) continue;
+    if (
+      ts.isPropertyAssignment(dev) &&
+      dev.initializer.kind === ts.SyntaxKind.FalseKeyword
+    )
+      continue;
+    const settings = objectProp(container, "dev");
+    if (!settings) unknown = true;
+    else if (prop(settings, "command")) return true;
+  }
+  return unknown ? undefined : false;
 }
 
 // A Workflow's `transform.function`, which was its function's own

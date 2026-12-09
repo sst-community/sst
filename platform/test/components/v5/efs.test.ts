@@ -276,8 +276,6 @@ describe("Efs", () => {
         },
         "mounted by a function, a service and a task": {
           changed: inVpc,
-          // SST 4's Service's dev command, which SST 5's reports itself
-          unclaimed: ["sst:sst:DevCommand::MyServiceDev"],
           create: (Efs, opts) => {
             const vpc = new Vpc("MyVpc");
             const efs = new Efs("MyEfs", { vpc }, opts);

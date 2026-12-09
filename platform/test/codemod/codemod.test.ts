@@ -442,10 +442,54 @@ describe("services, sites and nodes", () => {
     const out = config(
       `new sst.aws.Service("Web", {\n  cluster,\n  image: "nginx",\n  health: { command: ["x"] },\n  containers: [{ name: "a", image: "a" }],\n  dev: { command: "npm run dev", url: "http://localhost:3000" },\n});\nnew sst.aws.Task("Job", { cluster, taskRole: "my-role", permissions: [{ actions: ["s3:*"], resources: ["*"] }] });`,
     );
+    // The service's own `dev.command` runs it as a whole, as SST 4's does
+    // from 4.26.0, since no container has one
     expect(out.text).toBe(
-      `new sst.aws.Service("Web", {\n  cluster,\n  containers: [{ name: "a", image: "a" }],\n  dev: { url: "http://localhost:3000" },\n});\nnew sst.aws.Task("Job", { cluster, existing: { taskRole: "my-role" } });`,
+      `new sst.aws.Service("Web", {\n  cluster,\n  containers: [{ name: "a", image: "a" }],\n  dev: { command: "npm run dev", url: "http://localhost:3000" },\n});\nnew sst.aws.Task("Job", { cluster, existing: { taskRole: "my-role" } });`,
     );
-    expect(out.changes.filter((c) => c.includes("next to"))).toHaveLength(4);
+    expect(out.changes.filter((c) => c.includes("next to"))).toHaveLength(3);
+  });
+
+  it("drops a service's dev command next to a container's, and what it's started with without one", () => {
+    const own = config(
+      `new sst.aws.Service("Web", {\n  cluster,\n  containers: [{ name: "a", image: "a" }, { name: "b", image: "b", dev: { command: "node b.js" } }],\n  dev: { command: "npm run dev", autostart: false, url: "http://localhost:3000" },\n});`,
+    );
+    expect(own.text).toBe(
+      `new sst.aws.Service("Web", {\n  cluster,\n  containers: [{ name: "a", image: "a" }, { name: "b", image: "b", dev: { command: "node b.js" } }],\n  dev: { url: "http://localhost:3000" },\n});`,
+    );
+    expect(own.changes).toEqual([
+      expect.stringContaining(
+        "`Service`'s `dev.command` next to `containers` is removed: SST 4 ran each container's own `dev.command`",
+      ),
+      expect.stringContaining(
+        "`Service`'s `dev.autostart` next to `containers` is removed: SST 4 ran each container's own `dev.command`",
+      ),
+    ]);
+
+    const none = config(
+      `new sst.aws.Service("Web", { cluster, containers: [{ name: "a", image: "a", dev: false }], dev: { directory: "web" } });`,
+    );
+    expect(none.text).toBe(
+      `new sst.aws.Service("Web", { cluster, containers: [{ name: "a", image: "a", dev: false }] });`,
+    );
+    expect(none.changes).toEqual([
+      expect.stringContaining(
+        "`Service`'s `dev.directory` next to `containers` is removed: SST 4 applied it only with `dev.command`",
+      ),
+    ]);
+
+    // Containers it can't read are left to the user
+    const unread = config(
+      `new sst.aws.Service("Web", { cluster, containers, dev: { command: "npm run dev" } });`,
+    );
+    expect(unread.text).toBe(
+      `new sst.aws.Service("Web", { cluster, containers, dev: { command: "npm run dev" } });`,
+    );
+    expect(unread.notes).toEqual([
+      expect.stringContaining(
+        "a `Service`'s `dev.command` runs only when no container has a `dev.command`",
+      ),
+    ]);
   });
 
   it("changes a StaticSite's route and its KV stores, and a Router's", () => {
