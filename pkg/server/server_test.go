@@ -366,6 +366,11 @@ func TestServerAnswersARequestSentLateOnANewConnection(t *testing.T) {
 		t.Skip("waits 15 seconds")
 	}
 	s := newTestServer(t)
+	// A call first, so the server is accepting connections when the late one
+	// opens, and the old deadline would start right away.
+	if status, out := call(t, s.URL(), "Echo.Say", "early"); status != 200 || !strings.Contains(out, "said early") {
+		t.Fatalf("the first call got %d %s", status, out)
+	}
 	u, err := url.Parse(s.URL())
 	if err != nil {
 		t.Fatal(err)
