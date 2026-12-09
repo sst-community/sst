@@ -456,6 +456,40 @@ export interface SvelteKitArgs
  * The function URL is then set up for [response streaming](https://docs.aws.amazon.com/lambda/latest/dg/configuration-response-streaming.html).
  * This needs version 3.1.0 or later of the `svelte-kit-sst` adapter. Earlier versions don't have the option.
  *
+ * #### Reading files with `read`
+ *
+ * `read` from `$app/server` opens a file that server code imports, such as a text
+ * file or an image. The adapter copies those files into the build, and the site puts
+ * them in its server function. This needs version 3.2.0 or later of the
+ * `svelte-kit-sst` adapter. Earlier versions fail the build when a route uses `read`.
+ *
+ * #### Instrumentation
+ *
+ * The `svelte-kit-sst` adapter runs [`src/instrumentation.server.ts`](https://svelte.dev/docs/kit/observability)
+ * before the rest of the server code, so it can set up OpenTelemetry. Turn on
+ * `tracing.server` to get SvelteKit's spans, such as `sveltekit.handle.root` and
+ * `sveltekit.load`.
+ *
+ * ```js title="vite.config.ts" {3}
+ * sveltekit({
+ *   adapter: adapter(),
+ *   tracing: { server: true }
+ * })
+ * ```
+ *
+ * In SvelteKit 2, turn on `kit.experimental.instrumentation.server` and
+ * `kit.experimental.tracing.server` in `svelte.config.js`.
+ *
+ * The server function is bundled into one file. Spans from SvelteKit and from
+ * `@opentelemetry/api`, and `fetch` with `@opentelemetry/instrumentation-undici`,
+ * work. Instrumentations that patch modules as they load, like
+ * `@opentelemetry/instrumentation-http` or `@opentelemetry/instrumentation-pg`,
+ * can't patch npm packages or modules the app loads with `import`, because they
+ * are bundled or loaded before the instrumentation runs.
+ *
+ * This needs version 3.2.0 or later of the `svelte-kit-sst` adapter. With earlier
+ * versions, the build fails when the file exists.
+ *
  * #### Switch from SST 4's `sst.aws.SvelteKit`
  *
  * Keep the name, and `sst migrate` moves it. The site's
@@ -542,6 +576,11 @@ function loadBuild(builtPath: string): SiteBuild {
       ).streaming === true;
   } catch (e) {}
 
+  // Written by svelte-kit-sst 3.2.0 and later when server code imports files,
+  // so `read` from '$app/server' can open them in the function
+  const serverAssetsPath = path.join(outputPath, adapterPath, "server-assets");
+  const hasServerAssets = fs.existsSync(serverAssetsPath);
+
   return {
     sitePath: builtPath,
     outputPath,
@@ -594,6 +633,14 @@ function loadBuild(builtPath: string): SiteBuild {
           ),
           to: "prerendered",
         },
+        ...(hasServerAssets
+          ? [
+              {
+                from: path.relative(context().paths.root, serverAssetsPath),
+                to: "server-assets",
+              },
+            ]
+          : []),
       ],
     },
   };

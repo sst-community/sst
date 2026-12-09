@@ -12,7 +12,12 @@ const app = fs.realpathSync(
 );
 function writeSite(
   dir: string,
-  options: { base?: string; streaming?: boolean; snakeCase?: boolean } = {},
+  options: {
+    base?: string;
+    streaming?: boolean;
+    snakeCase?: boolean;
+    serverAssets?: boolean;
+  } = {},
 ) {
   const write = (file: string, content: string) => {
     fs.mkdirSync(path.dirname(path.join(app, dir, file)), { recursive: true });
@@ -40,6 +45,9 @@ function writeSite(
   write(`${adapter}/client/_app/version.json`, '{"version":"1"}');
   write(`${adapter}/client/_app/immutable/entry/start.abc123.js`, "js");
   write(`${adapter}/prerendered/about.html`, "<html>About</html>");
+  // What `read` from '$app/server' opens, from svelte-kit-sst 3.2.0
+  if (options.serverAssets)
+    write(`${adapter}/server-assets/_app/immutable/assets/data.txt`, "data");
 }
 // SST 4 copies the prerendered pages into the server from the app's folder
 // joined with the site's path, so the sites are given from the app's folder,
@@ -47,9 +55,11 @@ function writeSite(
 const site = "web";
 const based = "docs";
 const streaming = "streaming";
+const assets = "assets";
 writeSite(site);
 writeSite(based, { base: "/docs", snakeCase: true });
 writeSite(streaming, { streaming: true });
+writeSite(assets, { serverAssets: true });
 const cwd = process.cwd();
 process.chdir(app);
 
@@ -101,6 +111,20 @@ ssrSiteSuite(
         );
         expect(server).toContain(
           "/streaming/.svelte-kit/svelte-kit-sst/prerendered",
+        );
+        expect(server).not.toContain("server-assets");
+      });
+
+      it("puts the files `read` opens in its server, when the adapter wrote them", async () => {
+        new (Site())("Web", { path: assets, buildCommand: "true" });
+        await pulumi.settle();
+        const server = build("WebServerUseast1");
+        expect(server).toContain(
+          "/assets/.svelte-kit/svelte-kit-sst/server-assets",
+        );
+        expect(server).toContain(JSON.stringify("server-assets"));
+        expect(server).toContain(
+          "/assets/.svelte-kit/svelte-kit-sst/prerendered",
         );
       });
     },
