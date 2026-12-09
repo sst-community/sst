@@ -550,6 +550,11 @@ describe("StaticSite", () => {
     );
     expect(types).toContain("readonly VITE_API_URL: string");
     expect(types).toContain("readonly STAGE: string");
+    // Biome skips the file, formatting and assists too, as #352 does for
+    // SST 4's
+    expect(types).toContain(
+      "/* biome-ignore-all format lint assist: auto-generated */",
+    );
     const files = resource("WebAssetFiles").inputs.files as { key: string }[];
     expect(files.map((f) => f.key).sort()).toEqual([
       "assets/index-abc123.js",
