@@ -16,7 +16,7 @@
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.5.0",
-    "@types/aws-lambda": "8.10.145",
+    "@types/aws-lambda": "8.10.146",
     "@types/node": "^24.0.0"
   }
 }
