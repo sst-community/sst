@@ -39,7 +39,11 @@ const auth = createMiddleware<Env>(async (c, next) => {
 
 // A new server for every request, acting for the user the token belongs to.
 // There are no sessions, so any Lambda instance can answer any request.
-const mcp = createMcpHandler((ctx) => createServer(ctx.authInfo!.clientId));
+const mcp = createMcpHandler((ctx) => {
+  // The route below passes `authInfo` on every request it hands to the handler.
+  if (!ctx.authInfo) throw new Error("The request has no authInfo");
+  return createServer(ctx.authInfo.clientId);
+});
 
 const app = new Hono<Env>();
 
