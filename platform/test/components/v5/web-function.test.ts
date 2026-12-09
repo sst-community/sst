@@ -1592,5 +1592,22 @@ describe("WebFunction", () => {
         ),
       );
     });
+
+    it("writes no route in sst dev while the server runs locally", async () => {
+      // @ts-ignore
+      global.$dev = true;
+      const web = new WebFunction("Web", {
+        entrypoint: "src/server.ts",
+        router: { instance: await newRouter(), path: "/api" },
+        dev: { url: "http://localhost:3000" },
+      });
+      await pulumi.settle();
+      expect(await pulumi.resolve(web.url)).toBe("http://localhost:3000");
+      expect(ofType("sst:aws:KvKeys")).toHaveLength(0);
+      expect(ofType("sst:aws:KvRoutesUpdate")).toHaveLength(0);
+      expect(
+        ofType("aws:lambdaweb/resourcePolicy:ResourcePolicy"),
+      ).toHaveLength(0);
+    });
   });
 });

@@ -161,11 +161,13 @@ const parts = {
   resourcePolicy: optional(lambdaweb.ResourcePolicy),
   /**
    * What the router needs to know to reach the endpoint, stored in the router's key
-   * value store. Created with `router`.
+   * value store. Created with `router`, and in `sst dev` only with `dev.live` or
+   * `dev: false`.
    */
   routeKey: optional(KvKeys),
   /**
-   * The entry for the endpoint in the router's list of routes. Created with `router`.
+   * The entry for the endpoint in the router's list of routes. Created with `router`,
+   * and in `sst dev` only with `dev.live` or `dev: false`.
    */
   routesUpdate: optional(KvRoutesUpdate),
 };
@@ -547,6 +549,10 @@ export interface WebFunctionArgs extends ComponentArgs<typeof parts> {
    * The Router waits for the function's [`timeout`](#timeout) for a response, up to 60
    * seconds, as the distribution that `domain` creates does. Without that, a Router
    * waits 20 seconds. A `readTimeout` on `router` takes precedence.
+   *
+   * In `sst dev`, while your server runs locally, the route isn't written and `url` is
+   * the local server's. With `dev.live`, the route is written as in a deploy, and `url`
+   * is the router's, which sends its requests through the endpoint to your local server.
    *
    * :::caution
    * The Router's cache key leaves out cookies, which the distribution that `domain`
