@@ -377,6 +377,24 @@ describe("Cluster", () => {
         team: "platform",
       });
     });
+
+    // A function that sets the tags replaces them, but SST's tag, which `get`
+    // reads, is put back, as #362 does for SST 4's
+    it("keeps SST's tag when a transform function replaces the tags", async () => {
+      new Cluster("MyCluster", {
+        vpc: customVpc,
+        transform: {
+          cluster: (args: any) => {
+            args.tags = { team: "platform" };
+          },
+        },
+      });
+      await pulumi.settle();
+      expect(resource("MyClusterCluster").inputs.tags).toEqual({
+        "sst:ref:version": "2.0",
+        team: "platform",
+      });
+    });
   });
 
   describe("the VPC it's in", () => {

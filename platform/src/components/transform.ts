@@ -66,6 +66,12 @@ export type PartTransform<T> =
  * inside them is a copy of the arrays and plain objects, so what it changes
  * there doesn't reach the app's config, or a default another part shares.
  * SST 4's components gave a transform copies too, made by `output()`.
+ *
+ * The tags the component gives the part whose names start with `sst:` are
+ * kept, whatever the transform does with `tags`: SST reads them back, as a
+ * `get` does the `sst:ref:` ones, and a transform that sets the part's tags
+ * would otherwise drop them. #362 does the same for SST 4's `Router` and
+ * `Cluster`.
  */
 export function transformPart<T extends object>(
   transform: PartTransform<T> | undefined,
@@ -73,14 +79,39 @@ export function transformPart<T extends object>(
   args: T,
   opts: CustomResourceOptions,
 ) {
+  if (transform === undefined) return [name, args, opts] as const;
+  const kept = sstTagsOf(args);
   if (typeof transform === "function") {
     const copies = new Map<object, unknown>();
     for (const [key, value] of Object.entries(args))
       (args as Record<string, unknown>)[key] = copyArgs(value, copies);
     transform(args, opts, name);
-    return [name, args, opts] as const;
+    return [name, withTags(args, kept), opts] as const;
   }
-  return [name, mergeArgs(args, transform), opts] as const;
+  return [name, withTags(mergeArgs(args, transform), kept), opts] as const;
+}
+
+// The tags the component gave a part that SST reads back: those named `sst:`.
+function sstTagsOf(args: object) {
+  const tags = (args as { tags?: unknown }).tags;
+  if (!isPlainObject(tags)) return undefined;
+  const kept = Object.entries(tags).filter(([key]) => key.startsWith("sst:"));
+  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
+// A part's args with SST's tags put back over what a transform made of its
+// tags
+function withTags<T extends object>(
+  args: T,
+  kept: Record<string, unknown> | undefined,
+): T {
+  if (kept === undefined) return args;
+  return {
+    ...args,
+    tags: all([(args as { tags?: unknown }).tags, kept]).apply(
+      ([tags, kept]) => ({ ...(isPlainObject(tags) ? tags : {}), ...kept }),
+    ),
+  };
 }
 
 // A copy of the arrays and plain objects in a part's args. Anything else, an

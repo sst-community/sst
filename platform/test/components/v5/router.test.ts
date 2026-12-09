@@ -523,6 +523,28 @@ describe("Router", () => {
     await pulumi.settle();
   });
 
+  // A function that sets the distribution's tags replaces them, but the ones
+  // `get` reads are put back, as #362 does for SST 4's
+  it("keeps the tags get reads when a transform function replaces the tags", async () => {
+    new Router("MyRouter", {
+      transform: {
+        cdn: (args: any) => {
+          args.tags = { team: "web" };
+        },
+      },
+    } as any);
+    await pulumi.settle();
+    expect(resource("MyRouterCdnDistribution").inputs.tags).toEqual(
+      expect.objectContaining({
+        team: "web",
+        "sst:ref:version": "2",
+        "sst:ref:protection": "none",
+        "sst:ref:kv-namespace": expect.any(String),
+        "sst:ref:kv": expect.any(String),
+      }),
+    );
+  });
+
   // A `$transform` for every router runs on one from `get` too, and isn't
   // meant for it
   it("leaves what a $transform sets on one from get", async () => {

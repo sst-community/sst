@@ -182,6 +182,8 @@ This takes either:
   }
   ```
 
+Whichever you pass, the tags SST gives a resource whose names start with `sst:` are kept. SST reads them back, for example when another stage uses the resource with `get`, so a transform that sets `tags` gets them added to its own.
+
 ---
 
 ### `$transform`
