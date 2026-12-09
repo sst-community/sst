@@ -129,10 +129,12 @@ func TestHTTPTransport(t *testing.T) {
 	})
 }
 
-// The 10s ReadHeaderTimeout on the transport only bounds a new connection's
-// first request, which Go's client, in the stub and in sst dev, sends as soon
-// as it connects. An idle keep-alive connection and a quiet subscription
-// stream stay open past it, so they're never hung up on between events (#387).
+// The 10s ReadHeaderTimeout on the transport bounds reading a request's
+// headers, from when a new connection is accepted or a reused one's next
+// request starts to arrive. Go's client, in the stub and in sst dev, sends a
+// request as soon as it connects. An idle keep-alive connection and a quiet
+// subscription stream stay open past it, so they're never hung up on between
+// events (#387).
 func TestHTTPTransportKeepsIdleConnectionsPastTheHeaderTimeout(t *testing.T) {
 	if testing.Short() {
 		t.Skip("waits 15 seconds")
@@ -158,7 +160,7 @@ func TestHTTPTransportKeepsIdleConnectionsPastTheHeaderTimeout(t *testing.T) {
 	publisher, err := httpbus.Dial(address, settings.Token)
 	require.NoError(t, err)
 	require.NoError(t, publisher.Publish(ctx, "/sst/idle", "before"))
-	require.Equal(t, `"before"`, <-events)
+	require.Equal(t, `"before"`, nextEvent(t, events, "the first publish"))
 
 	time.Sleep(15 * time.Second)
 
@@ -168,11 +170,19 @@ func TestHTTPTransportKeepsIdleConnectionsPastTheHeaderTimeout(t *testing.T) {
 	})
 	require.NoError(t, publisher.Publish(trace, "/sst/idle", "after"), "a publish on a connection idle for 15s")
 	assert.True(t, reused, "the publish reused the idle connection")
+	assert.Equal(t, `"after"`, nextEvent(t, events, "a publish after 15s without events"))
+	assert.Equal(t, int32(1), streams.Load(), "the subscription kept its first stream")
+}
+
+// nextEvent is the subscription's next event, failing the test if none comes
+// within 5s.
+func nextEvent(t *testing.T, events chan string, what string) string {
+	t.Helper()
 	select {
 	case event := <-events:
-		assert.Equal(t, `"after"`, event)
+		return event
 	case <-time.After(5 * time.Second):
-		t.Fatal("the subscription got nothing after 15s without events")
+		t.Fatalf("the subscription got nothing within 5s of %s", what)
+		return ""
 	}
-	assert.Equal(t, int32(1), streams.Load(), "the subscription kept its first stream")
 }
