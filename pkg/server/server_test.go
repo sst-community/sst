@@ -363,7 +363,7 @@ func TestServerDiscoveryFile(t *testing.T) {
 // (#377).
 func TestServerAnswersARequestSentLateOnANewConnection(t *testing.T) {
 	if testing.Short() {
-		t.Skip("waits 11 seconds")
+		t.Skip("waits 15 seconds")
 	}
 	s := newTestServer(t)
 	u, err := url.Parse(s.URL())
@@ -375,7 +375,7 @@ func TestServerAnswersARequestSentLateOnANewConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	time.Sleep(11 * time.Second)
+	time.Sleep(15 * time.Second)
 	body := `{"jsonrpc":"1.0","method":"Echo.Say","params":["late"],"id":1}`
 	request := fmt.Sprintf("POST %s/rpc HTTP/1.1\r\nHost: %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", u.Path, u.Host, len(body), body)
 	if _, err := conn.Write([]byte(request)); err != nil {
@@ -384,7 +384,7 @@ func TestServerAnswersARequestSentLateOnANewConnection(t *testing.T) {
 	conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
 	if err != nil {
-		t.Fatalf("no response to a request sent 11s after connecting: %v", err)
+		t.Fatalf("no response to a request sent 15s after connecting: %v", err)
 	}
 	defer resp.Body.Close()
 	out, _ := io.ReadAll(resp.Body)
