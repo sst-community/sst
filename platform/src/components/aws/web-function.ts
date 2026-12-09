@@ -1141,7 +1141,7 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
       throw new VisibleError(
         `The role of ${owner} would have ${linked.groups.length} managed policies, and IAM takes 25 at most. Put the links in fewer groups.`,
       );
-    const role = this.part("role", {
+    const roleArgs: iam.RoleArgs = {
       assumeRolePolicy: iam.getPolicyDocumentOutput(
         {
           statements: [
@@ -1195,7 +1195,14 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
         ],
         this,
       ),
-    });
+    };
+    const role = this.part("role", roleArgs);
+    // A transform function changes the role's args in place, so what it set
+    // is read here, as #312 reads SST 4's after its transform
+    if (linked && roleArgs.managedPolicyArns !== undefined)
+      throw new VisibleError(
+        `The "${name}" web function can't set "managedPolicyArns" in "transform.role" with "linkPermissions": the role would detach the link policies. Attach other policies with their own "aws.iam.RolePolicyAttachment".`,
+      );
     // Each group's policy is attached by an attachment of its own, which
     // takes the policy's ARN: it's deleted, detaching the policy, before the
     // policy is, and the role's list of managed policies is left alone

@@ -1466,6 +1466,22 @@ describe("WebFunction", () => {
       ).toThrow(
         /The "Web" web function can't set "managedPolicyArns" in "transform.role" with "linkPermissions"/,
       );
+      // A transform function sets it on the args it's given
+      expect(
+        () =>
+          new WebFunction("Fn", {
+            entrypoint: "src/server.ts",
+            link: [uploads],
+            linkPermissions,
+            transform: {
+              role: (args) => {
+                args.managedPolicyArns = ["arn:aws:iam::aws:policy/AWSXRayDaemonWriteAccess"];
+              },
+            },
+          }),
+      ).toThrow(
+        /The "Fn" web function can't set "managedPolicyArns" in "transform.role" with "linkPermissions"/,
+      );
       await pulumi.settle();
     });
   });
