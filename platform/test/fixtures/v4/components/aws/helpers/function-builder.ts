@@ -4,7 +4,6 @@ import {
   Input,
   Output,
   output,
-  runtime,
 } from "@pulumi/pulumi";
 import { Function, FunctionArgs, FunctionArn } from "../function.js";
 import { Workflow } from "../workflow.js";
@@ -48,26 +47,17 @@ export function functionBuilder(
     };
   }
 
-  const resolved = output(definition);
-  // In a preview, an arg that isn't known until the deploy would leave the
-  // function out of it, and `sst diff` would show it as deleted. Then what was
-  // passed decides what to create, not the values inside it. Otherwise, and
-  // in every deploy, the function is built from the values, as it always was.
-  if (
-    runtime.isDryRun() &&
-    !Output.isInstance(definition) &&
-    typeof (definition as any)?.then !== "function"
-  ) {
-    const known: Promise<boolean> = (resolved as any).isKnown;
-    return output(known).apply((known) =>
-      known
-        ? resolved.apply(build)
-        : output(undefined).apply(() => build(definition as any)),
-    ) as FunctionBuilder;
-  }
-  return resolved.apply(build);
+  // What was passed decides what to do, not the values inside it. Waiting on
+  // those as well would leave the function out of a preview whenever an arg is
+  // only known on deploy, like the ARN of a layer being replaced, and `sst diff`
+  // would show the function as deleted. The function is still created in an
+  // `apply`, so a global `$transform` that comes after the component applies
+  // to it, as before.
+  if (Output.isInstance(definition) || definition instanceof Promise)
+    return output(definition).apply(create);
+  return output(undefined).apply(() => create(definition));
 
-  function build(
+  function create(
     definition: string | Workflow | Function | FunctionArgs | FunctionArn,
   ) {
     if (definition instanceof Workflow) {

@@ -357,8 +357,8 @@ describe("Cluster", () => {
       });
     });
 
-    // 4.x replaced the tags with the ones in the transform. V5 merges them, so
-    // SST's tag comes back on switch.
+    // 4.x replaced the tags with the ones in the transform, and from 4.28.0
+    // adds SST's back (#362), as V5 keeps it, so nothing changes on switch
     it("keeps SST's tag next to the tags of an object transform", async () => {
       const create = (Cluster: any) => () =>
         new Cluster("MyCluster", {
@@ -369,7 +369,7 @@ describe("Cluster", () => {
       expect(await takesOver(create(OriginalCluster), create(Cluster))).toEqual(
         {
           unclaimed: ["sst:sst:Version::MyClusterVersion"],
-          changed: [["MyClusterCluster", ["tags"]]],
+          changed: [],
         },
       );
       expect(resource("MyClusterCluster").inputs.tags).toEqual({

@@ -174,8 +174,6 @@ export interface ClusterGetArgs {
  *   tag SST puts on the clusters it creates.
  * - `nodes.cluster` is the cluster, not an output of it. `nodes` also has the capacity
  *   providers.
- * - If you set `tags` on the cluster with an object in `transform`, it keeps the tag SST
- *   sets next to yours. It's added back when you switch.
  */
 export class Cluster extends component("sst:aws:Cluster", parts) {
   /**

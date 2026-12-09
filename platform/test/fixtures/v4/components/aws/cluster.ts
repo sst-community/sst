@@ -303,17 +303,28 @@ export class Cluster extends Component {
     }
 
     function createCluster() {
+      // `Cluster.get` reads this tag from the cluster.
+      const refTags = {
+        "sst:ref:version": `${_version.major}.${_version.minor}`,
+      };
+      const [clusterName, clusterArgs, clusterOpts] = transform(
+        args.transform?.cluster,
+        `${name}Cluster`,
+        { tags: refTags },
+        { parent: self },
+      );
+      // A `transform.cluster` with its own `tags` replaces the tag above, so
+      // merge it back in.
       return new ecs.Cluster(
-        ...transform(
-          args.transform?.cluster,
-          `${name}Cluster`,
-          {
-            tags: {
-              "sst:ref:version": `${_version.major}.${_version.minor}`,
-            },
-          },
-          { parent: self },
-        ),
+        clusterName,
+        {
+          ...clusterArgs,
+          tags: output(clusterArgs.tags).apply((tags) => ({
+            ...tags,
+            ...refTags,
+          })),
+        },
+        clusterOpts,
       );
     }
 
