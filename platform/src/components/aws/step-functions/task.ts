@@ -309,8 +309,12 @@ export class Task extends State implements Nextable, Failable {
   /**
    * @internal
    */
-  public getPermissions(opts?: ComponentResourceOptions) {
-    return [...(this.args.permissions || []), ...super.getPermissions(opts)];
+  public getPermissions(opts?: ComponentResourceOptions, path: State[] = []) {
+    if (path.includes(this)) return [];
+    return [
+      ...(this.args.permissions || []),
+      ...super.getPermissions(opts, path),
+    ];
   }
 
   /**

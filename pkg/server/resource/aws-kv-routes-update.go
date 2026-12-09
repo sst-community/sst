@@ -194,6 +194,10 @@ func (r *KvRoutesUpdate) Delete(input *DeleteInput[KvRoutesUpdateOutputs], outpu
 	// get etag
 	etag, err := r.getEtag(client, input.Outs.Store)
 	if err != nil {
+		if r.storeGone(client, input.Outs.Store, err) {
+			// the store was deleted, and its routes with it
+			return nil
+		}
 		return err
 	}
 
@@ -236,6 +240,28 @@ func (r *KvRoutesUpdate) Delete(input *DeleteInput[KvRoutesUpdateOutputs], outpu
 	}
 
 	return nil
+}
+
+// storeGone reports whether err, from DescribeKeyValueStore, means the store
+// no longer exists. A store that never existed answers
+// ResourceNotFoundException. A store deleted recently answers
+// ConflictException ("Key-Value-Store was not in expected state") for some
+// time, while ListKeys on it answers ResourceNotFoundException, so a conflict
+// counts as gone only when ListKeys says the store is not there.
+func (r *KvRoutesUpdate) storeGone(client *cloudfrontkeyvaluestore.Client, storeARN string, err error) bool {
+	var notFound *types.ResourceNotFoundException
+	if errors.As(err, &notFound) {
+		return true
+	}
+	var conflict *types.ConflictException
+	if !errors.As(err, &conflict) {
+		return false
+	}
+	_, err = client.ListKeys(r.context, &cloudfrontkeyvaluestore.ListKeysInput{
+		KvsARN:     aws.String(storeARN),
+		MaxResults: aws.Int32(1),
+	})
+	return errors.As(err, &notFound)
 }
 
 func (r *KvRoutesUpdate) getEtag(client *cloudfrontkeyvaluestore.Client, storeARN string) (string, error) {

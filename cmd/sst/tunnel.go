@@ -118,15 +118,7 @@ var CmdTunnel = &cli.Command{
 			return err
 		}
 		// run as root
-		tunnelCmd := process.CommandContext(
-			c.Context,
-			"sudo", "-n", "-E",
-			tunnel.BINARY_PATH, "tunnel", "start",
-			"--subnets", subnets,
-			"--host", tun.IP,
-			"--user", tun.Username,
-			"--print-logs",
-		)
+		tunnelCmd := process.CommandContext(c.Context, "sudo", tunnelStartArgs(subnets, tun.IP, tun.Username)...)
 		tunnelCmd.Env = append(
 			os.Environ(),
 			"SST_SKIP_LOCAL=true",
@@ -172,6 +164,11 @@ var CmdTunnel = &cli.Command{
 		output := stderr.String()
 		if strings.Contains(output, "password is required") {
 			return util.NewReadableError(nil, "Make sure you have installed the tunnel with `sudo sst tunnel install`")
+		}
+		// The tunnel only stops when sst asks it to. If it stopped on its own, say
+		// why instead of exiting as if nothing happened.
+		if c.Context.Err() == nil {
+			return tunnelStoppedError(output)
 		}
 		return nil
 	},
@@ -298,4 +295,51 @@ var CmdTunnel = &cli.Command{
 			},
 		},
 	},
+}
+
+// tunnelPreservedEnv is what the root tunnel process needs from sst's
+// environment. sudo-rs, the default sudo from Ubuntu 25.10, ignores -E, so
+// they are named with --preserve-env as well, which it and classic sudo both
+// take. The sudoers rule from `sst tunnel install` has SETENV, which allows
+// it.
+var tunnelPreservedEnv = []string{
+	"SSH_PRIVATE_KEY",
+	"SST_LOG",
+	"SST_SKIP_LOCAL",
+	"SST_SKIP_DEPENDENCY_CHECK",
+}
+
+// tunnelStartArgs are the arguments to sudo that start the root tunnel process.
+func tunnelStartArgs(subnets, host, user string) []string {
+	return []string{
+		"-n", "-E", "--preserve-env=" + strings.Join(tunnelPreservedEnv, ","),
+		tunnel.BINARY_PATH, "tunnel", "start",
+		"--subnets", subnets,
+		"--host", host,
+		"--user", user,
+		"--print-logs",
+	}
+}
+
+// tunnelStoppedError is the error for a root tunnel process that stopped
+// without sst asking it to, from what it and sudo printed: its last error
+// or panic, or the last line from sudo.
+func tunnelStoppedError(stderr string) error {
+	reason := ""
+	for _, line := range strings.Split(stderr, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.Contains(line, "'-E' is ignored") {
+			// sudo-rs's warning, printed every time
+			continue
+		}
+		if i := strings.Index(line, "level=ERROR "); i >= 0 {
+			reason = line[i+len("level=ERROR "):]
+		} else if strings.HasPrefix(line, "sudo") || strings.HasPrefix(line, "panic:") {
+			reason = line
+		}
+	}
+	if reason == "" {
+		return util.NewReadableError(nil, "The tunnel stopped unexpectedly")
+	}
+	return util.NewReadableError(nil, "The tunnel stopped unexpectedly: "+reason)
 }

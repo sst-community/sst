@@ -8,6 +8,7 @@ import prerenderedFiles from "./prerendered-file-list.js";
 import type { APIGatewayProxyEventV2, Context } from "aws-lambda";
 import { clientAddress, convertFrom } from "./event-mapper.js";
 import { debug } from "./logger.js";
+import { read } from "./read.js";
 
 // The Lambda Node.js runtime sets this global.
 declare const awslambda: {
@@ -30,7 +31,10 @@ declare const awslambda: {
   };
 };
 
-await server.init({ env: process.env as Record<string, string | undefined> });
+await server.init({
+  env: process.env as Record<string, string | undefined>,
+  read,
+});
 
 // Used when `adapter({ streaming: true })` is set. A streamed response only
 // works behind a Lambda function URL, which sends API Gateway v2 events.
