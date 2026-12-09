@@ -182,6 +182,13 @@ func (h *HTTP) Connect(ctx context.Context) (bridge.Conn, error) {
 		}
 		listeners = append(listeners, listener)
 	}
+	// ReadHeaderTimeout stays: this can listen on the Docker bridge as well as
+	// loopback. It bounds reading a request's headers, which on a new
+	// connection starts when it's accepted and on a reused one when the
+	// request's first bytes arrive. Go's client, in the stub and in sst dev,
+	// sends a request as soon as it connects. With no IdleTimeout or
+	// ReadTimeout, an idle keep-alive connection and a quiet subscription
+	// stream stay open past it (#387).
 	httpServer := &http.Server{Handler: server, ReadHeaderTimeout: 10 * time.Second}
 	for _, listener := range listeners {
 		go httpServer.Serve(listener)
