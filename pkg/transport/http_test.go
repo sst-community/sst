@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sst/sst/v3/cmd/sst/mosaic/aws/bridge"
 	"github.com/sst/sst/v3/cmd/sst/mosaic/aws/bridge/transporttest"
@@ -124,4 +127,52 @@ func TestHTTPTransport(t *testing.T) {
 		assert.True(t, os.IsNotExist(err))
 		assert.NoError(t, NewHTTP(path).Remove(ctx), "nothing to remove is no error")
 	})
+}
+
+// The 10s ReadHeaderTimeout on the transport only bounds a new connection's
+// first request, which Go's client, in the stub and in sst dev, sends as soon
+// as it connects. An idle keep-alive connection and a quiet subscription
+// stream stay open past it, so they're never hung up on between events (#387).
+func TestHTTPTransportKeepsIdleConnectionsPastTheHeaderTimeout(t *testing.T) {
+	if testing.Short() {
+		t.Skip("waits 15 seconds")
+	}
+	t.Parallel()
+	h := NewHTTP(filepath.Join(t.TempDir(), "dev.transport.json"))
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	_, err := h.Connect(ctx)
+	require.NoError(t, err)
+	settings, err := h.settings()
+	require.NoError(t, err)
+	address := fmt.Sprintf("http://127.0.0.1:%d", settings.Port)
+
+	var streams atomic.Int32
+	subscriber, err := httpbus.Dial(address, settings.Token)
+	require.NoError(t, err)
+	events, err := subscriber.Subscribe(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { streams.Add(1) },
+	}), "/sst/idle")
+	require.NoError(t, err)
+
+	publisher, err := httpbus.Dial(address, settings.Token)
+	require.NoError(t, err)
+	require.NoError(t, publisher.Publish(ctx, "/sst/idle", "before"))
+	require.Equal(t, `"before"`, <-events)
+
+	time.Sleep(15 * time.Second)
+
+	var reused bool
+	trace := httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(info httptrace.GotConnInfo) { reused = info.Reused },
+	})
+	require.NoError(t, publisher.Publish(trace, "/sst/idle", "after"), "a publish on a connection idle for 15s")
+	assert.True(t, reused, "the publish reused the idle connection")
+	select {
+	case event := <-events:
+		assert.Equal(t, `"after"`, event)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the subscription got nothing after 15s without events")
+	}
+	assert.Equal(t, int32(1), streams.Load(), "the subscription kept its first stream")
 }
