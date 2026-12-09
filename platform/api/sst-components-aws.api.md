@@ -4459,7 +4459,7 @@ export interface RouterArgs extends ComponentArgs<typeof parts_9> {
         };
     };
     invalidation?: boolean | {
-        wait?: boolean;
+        wait?: Input_2<boolean>;
         token?: Input_2<string>;
         paths?: string[];
     };

@@ -487,7 +487,7 @@ describe("Router", () => {
         invalidation: {
           paths: ["/index.html", "/products/*"],
           token: output("abc"),
-          wait: true,
+          wait: output(true),
         },
       });
       await pulumi.settle();
@@ -498,6 +498,29 @@ describe("Router", () => {
       });
     });
 
+    // As SST 4's from `get` doesn't, and a `$transform` for every router
+    // isn't meant for one another stage deployed
+    it("makes none for a router from get, even if a $transform sets it", async () => {
+      const { $transform } = await import("../../../src/components/component");
+      $transform(Router, (args, _opts, name) => {
+        if (name === "Elsewhere") args!.invalidation = true;
+      });
+      Router.get("Elsewhere", "E2IDLMESRN6V62");
+      await pulumi.settle();
+      expect(names().filter((n) => n.endsWith("Invalidation"))).toEqual([]);
+    });
+
+    it("is refused next to a distribution in existing", async () => {
+      expect(
+        () =>
+          new Router("MyRouter", {
+            existing: { cdn: "E2IDLMESRN6V62" },
+            invalidation: true,
+          } as any),
+      ).toThrow(/"invalidation"/);
+      await pulumi.settle();
+    });
+
     it("makes none without it, with false, or with no paths", async () => {
       new Router("MyRouter");
       new Router("False", { invalidation: false });
@@ -506,7 +529,7 @@ describe("Router", () => {
       expect(names().filter((n) => n.endsWith("Invalidation"))).toEqual([]);
     });
 
-    it("has to be a plain value, with its paths and wait", () => {
+    it("has to be a plain value, with its paths", () => {
       expect(
         () => new Router("MyRouter", { invalidation: output(true) } as any),
       ).toThrow(

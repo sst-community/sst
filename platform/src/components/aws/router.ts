@@ -815,7 +815,7 @@ export interface RouterArgs extends ComponentArgs<typeof parts> {
   waf?: boolean | WafArgs;
   /**
    * Configure how the CloudFront cache invalidations are handled. It has to be a plain
-   * value, and so do its `paths` and `wait`.
+   * value, and so do its `paths`.
    * :::tip
    * You get 1000 free invalidations per month. After that you pay $0.005 per invalidation path. [Read more here](https://aws.amazon.com/cloudfront/pricing/).
    * :::
@@ -851,7 +851,7 @@ export interface RouterArgs extends ComponentArgs<typeof parts> {
          * }
          * ```
          */
-        wait?: boolean;
+        wait?: Input<boolean>;
         /**
          * A token used to determine if the cache should be invalidated. If the
          * token is the same as the previous deployment, the cache will not be invalidated.
@@ -921,7 +921,7 @@ function invalidationOf(name: string, args: RouterArgs) {
   if (paths.length === 0) return;
   return {
     paths,
-    wait: plain(config.wait, option("invalidation.wait")) ?? false,
+    wait: config.wait ?? false,
     version: config.token ?? crypto.randomUUID(),
   };
 }
@@ -1098,8 +1098,8 @@ function invalidationOf(name: string, args: RouterArgs) {
  *   deployed with `routes` switches to `route()` on SST 4's `Router` first, then to this
  *   one: `sst migrate --check` fails on one that hasn't.
  * - `domain`, `edge`, `edge.viewerRequest`, `edge.viewerResponse`, `protection`,
- *   `protection.edgeFunction`, `waf`, `waf.logging`, `invalidation`, and its `paths` and
- *   `wait` have to be plain values, not outputs. So does the pattern you give `route()` and `routeBucket()`.
+ *   `protection.edgeFunction`, `waf`, `waf.logging`, `invalidation` and its `paths` have
+ *   to be plain values, not outputs. So does the pattern you give `route()` and `routeBucket()`.
  * - `nodes.cdn` is the `Cdn` itself, not an output.
  * - `transform` also takes the key-value store, the functions, the Lambda@Edge function
  *   and its role, and each route's entries in the store.
@@ -1110,9 +1110,6 @@ function invalidationOf(name: string, args: RouterArgs) {
  *   wait on its own route, and never be deployed: it waits for everything in what it
  *   links. Switch it to `sst.aws.Function` with the router, or serve it with its own
  *   `url.router`.
- * - If you set `tags` on the CDN with an object in `transform`, it keeps the tags SST
- *   sets next to yours. They're added back when you switch, and a stage that references
- *   this router with `get` reads them.
 
  */
 export class Router extends component("sst:aws:Router", parts) {
@@ -1130,12 +1127,15 @@ export class Router extends component("sst:aws:Router", parts) {
     if (cdn)
       usedAsItIs(
         args,
-        ["domain", "edge", "protection", "waf"],
+        ["domain", "edge", "protection", "waf", "invalidation"],
         "cdn",
         `the "${name}" router`,
       );
-    // Checked before anything's created, and created once the distribution is
-    const invalidation = invalidationOf(name, args);
+    // Checked before anything's created, and created once the distribution
+    // is. A router that's deployed, as from `get`, is used the way it is: it
+    // invalidates nothing, as SST 4's from `get` doesn't, even if a
+    // `$transform` sets `invalidation`.
+    const invalidation = cdn ? undefined : invalidationOf(name, args);
     this.routing = cdn ? this.reference(name, cdn) : this.create(name, args);
     if (invalidation)
       this.part("invalidation", {

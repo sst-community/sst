@@ -426,20 +426,6 @@ export const rules: Rule[] = [
     ),
   },
 
-  // Router
-  {
-    name: "router-invalidation",
-    visit: onNew(
-      ["Router"],
-      removeKey(
-        "router-invalidation",
-        "`Router`",
-        ["invalidation"],
-        "SST 4 never used it",
-      ),
-    ),
-  },
-
   // Auth
   {
     name: "auth-authorizer",
