@@ -105,7 +105,7 @@ export const GET = () => read(data);
 
 The adapter asks SvelteKit which files `read` can open (`builder.findServerAssets`), copies them into `.svelte-kit/svelte-kit-sst/server-assets`, and `sst.aws.SvelteKit` puts that folder in the server function. These are the files imported by `+server`, `+page.server`, `+page`, `+layout.server`, `+layout` and hooks files, and they add to the function's size. Files under Vite's inline limit (4 KB by default) become `data:` URLs and aren't copied. SvelteKit 3.2.0 and later also count files imported through dynamic imports, remote functions and param matchers; SvelteKit 2 and earlier 3.x versions don't, and `read` reports "Asset does not exist" for those.
 
-This works with SvelteKit 2 and 3. It needs a version of the `sst` CLI that copies the folder. With an older CLI the build passes, but the files aren't in the function: a route that calls `read` fails with an `ENOENT` error for the file, and CloudFront returns a 502.
+This works with SvelteKit 2 and 3. It needs the `sst` CLI 4.28.0 or later, which copies the folder. With an older CLI the build passes, but the files aren't in the function: a route that calls `read` fails with an `ENOENT` error for the file, and CloudFront returns a 502.
 
 ## Instrumentation
 

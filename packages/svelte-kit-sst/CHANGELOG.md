@@ -1,5 +1,10 @@
 # svelte-kit-sst
 
+## 3.2.0
+
+- `read` from `$app/server` works. The adapter copies the files server code can open into the build, and `sst.aws.SvelteKit` puts them in the server function. It used to fail the build. It needs the `sst` CLI 4.28.0 or later; with an older CLI the build passes, but a route that calls `read` fails with `ENOENT`. See the README.
+- `src/instrumentation.server.ts` is supported. It runs before the rest of the server code, so it can set up OpenTelemetry, and SvelteKit's own spans work with tracing on. The server function is bundled into one file, which limits what instrumentations can patch; see the README. With 3.1.0 the build failed when the file existed.
+
 ## 3.1.0
 
 - Add a `streaming` option. With `adapter({ streaming: true })`, the function streams its responses, so the promises a `load` function returns without awaiting reach the browser as they resolve. `sst.aws.SvelteKit` sets up the function URL for streaming when the option is on. The option needs an `sst` CLI from the release that ships 3.1.0 or later; with an older CLI it is ignored without a message. Carries [anomalyco/sst#6674](https://github.com/anomalyco/sst/pull/6674).
