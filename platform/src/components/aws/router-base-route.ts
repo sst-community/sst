@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { Input, jsonStringify } from "@pulumi/pulumi";
+import { Input, Resource, jsonStringify } from "@pulumi/pulumi";
 import { Component } from "../component";
 import { KvRoutesUpdate } from "./providers/kv-routes-update";
 import { KvKeys } from "./providers/kv-keys";
@@ -17,6 +17,10 @@ export interface RouterBaseRouteArgs {
    * The pattern to match.
    */
   pattern: Input<string>;
+  /**
+   * What the KV writers are deleted with: the Router, when it created the KV Store.
+   */
+  deletedWith?: Resource;
 }
 
 export function parsePattern(pattern: string) {
@@ -55,7 +59,7 @@ export function createKvRouteData(
       },
       purge: false,
     },
-    { parent },
+    { parent, deletedWith: args.deletedWith },
   );
 }
 
@@ -78,6 +82,6 @@ export function updateKvRoutes(
       key: "routes",
       entry: [routeType, routeNs, pattern.host, pattern.path].join(","),
     },
-    { parent },
+    { parent, deletedWith: args.deletedWith },
   );
 }

@@ -42,6 +42,7 @@ import {
   ProtectionConfig,
   RouterRouteArgsDeprecated,
   normalizeRouteArgs,
+  routerKvDeletedWith,
   RouterRouteArgs,
 } from "./router.js";
 import { DistributionInvalidation } from "./providers/distribution-invalidation.js";
@@ -1992,7 +1993,10 @@ async function handler(event) {
           entries,
           purge,
         },
-        { parent: self },
+        {
+          parent: self,
+          deletedWith: routerKvDeletedWith(args.router, args.route),
+        },
       );
     }
 
@@ -2009,7 +2013,10 @@ async function handler(event) {
             ),
           ),
         },
-        { parent: self },
+        {
+          parent: self,
+          deletedWith: routerKvDeletedWith(args.router, args.route),
+        },
       );
     }
 

@@ -31,6 +31,7 @@ import {
   CF_ROUTER_INJECTION,
   KV_SITE_METADATA,
   normalizeRouteArgs,
+  routerKvDeletedWith,
   RouterRouteArgs,
   RouterRouteArgsDeprecated,
 } from "./router.js";
@@ -1145,7 +1146,10 @@ export class StaticSite extends Component implements Link.Linkable {
           entries,
           purge: assets.purge,
         },
-        { parent: self },
+        {
+          parent: self,
+          deletedWith: routerKvDeletedWith(args.router, args.route),
+        },
       );
     }
 
@@ -1162,7 +1166,10 @@ export class StaticSite extends Component implements Link.Linkable {
             ),
           ),
         },
-        { parent: self },
+        {
+          parent: self,
+          deletedWith: routerKvDeletedWith(args.router, args.route),
+        },
       );
     }
 

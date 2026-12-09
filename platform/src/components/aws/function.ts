@@ -60,6 +60,7 @@ import { FunctionEnvironmentUpdate } from "./providers/function-environment-upda
 import { warnOnce } from "../../util/warn.js";
 import {
   normalizeRouteArgs,
+  routerKvDeletedWith,
   RouterRouteArgs,
   RouterRouteArgsDeprecated,
 } from "./router.js";
@@ -2216,6 +2217,7 @@ export class Function extends Component implements Link.Linkable {
           authorization,
           cors,
           route: normalizeRouteArgs(url.router, url.route),
+          routerKvDeletedWith: routerKvDeletedWith(url.router, url.route),
         };
       });
     }
@@ -3182,7 +3184,7 @@ export class Function extends Component implements Link.Linkable {
             ),
             purge: false,
           },
-          { parent },
+          { parent, deletedWith: url.routerKvDeletedWith },
         );
         new KvRoutesUpdate(
           `${name}RoutesUpdate`,
@@ -3196,7 +3198,7 @@ export class Function extends Component implements Link.Linkable {
               ),
             ),
           },
-          { parent },
+          { parent, deletedWith: url.routerKvDeletedWith },
         );
         return { endpoint: url.route.routerUrl, resource: fnUrl };
       });
