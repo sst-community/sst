@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import type { Bucket } from "./bucket";
 import {
   ComponentResourceOptions,
@@ -16,7 +17,7 @@ import {
   optional,
 } from "../parts-component";
 import type { Prettify } from "../component";
-import { notAnOption, plain, usedAsItIs, getArgs } from "../args";
+import { notAnOption, plain, plainDeep, usedAsItIs, getArgs } from "../args";
 import { VisibleError } from "../error";
 import { DurationSeconds, toSeconds } from "../duration";
 import { Size } from "../size";
@@ -32,6 +33,7 @@ import {
 } from "./helpers/distribution";
 import { KvKeys } from "./resources/kv-keys";
 import { KvRoutesUpdate } from "./resources/kv-routes-update";
+import { DistributionInvalidation } from "./resources/distribution-invalidation";
 import {
   CF_BLOCK_CLOUDFRONT_URL_INJECTION,
   CF_ROUTER_INJECTION,
@@ -97,6 +99,10 @@ const parts = {
    * What sends the WAF's logs to its log group. Created with `waf.logging`.
    */
   wafLogging: optional(wafv2.WebAclLoggingConfiguration),
+  /**
+   * The CloudFront cache invalidation, created with `invalidation`.
+   */
+  invalidation: optional(DistributionInvalidation),
   /**
    * Where each route of `route()` and `routeBucket()` goes, in the KeyValueStore, by
    * the route's pattern.
@@ -796,6 +802,84 @@ export interface RouterArgs extends ComponentArgs<typeof parts> {
    */
   waf?: boolean | WafArgs;
   /**
+   * Configure how the CloudFront cache invalidations are handled. It has to be a plain
+   * value, and so do its `paths` and `wait`.
+   * :::tip
+   * You get 1000 free invalidations per month. After that you pay $0.005 per invalidation path. [Read more here](https://aws.amazon.com/cloudfront/pricing/).
+   * :::
+   * @default Invalidation is turned off
+   * @example
+   * Setting this to `true` will invalidate all paths. It's equivalent
+   * to passing in `{ paths: ["/*"] }`.
+   *
+   * ```js
+   * {
+   *   invalidation: true
+   * }
+   * ```
+   */
+  invalidation?:
+    | boolean
+    | {
+        /**
+         * Configure if `sst deploy` should wait for the CloudFront cache invalidation to finish.
+         *
+         * :::tip
+         * For non-prod environments it might make sense to pass in `false`.
+         * :::
+         *
+         * Waiting for this process to finish ensures that new content will be available after the deploy finishes. However, this process can sometimes take more than 5 mins.
+         * @default `false`
+         * @example
+         * ```js
+         * {
+         *   invalidation: {
+         *     wait: true
+         *   }
+         * }
+         * ```
+         */
+        wait?: boolean;
+        /**
+         * A token used to determine if the cache should be invalidated. If the
+         * token is the same as the previous deployment, the cache will not be invalidated.
+         *
+         * You can set this to a hash that's computed on every deploy. So if the hash
+         * changes, the cache will be invalidated.
+         *
+         * @default A unique value is auto-generated on each deploy
+         * @example
+         * ```js
+         * {
+         *   invalidation: {
+         *     token: "foo123"
+         *   }
+         * }
+         * ```
+         */
+        token?: Input<string>;
+        /**
+         * Specify an array of glob pattern of paths to invalidate.
+         *
+         * :::note
+         * Each glob pattern counts as a single invalidation. Whereas, invalidating
+         * `/*` counts as a single invalidation.
+         * :::
+         * @default `["/*"]`
+         * @example
+         * Invalidate the `index.html` and all files under the `products/` route.
+         * ```js
+         * {
+         *   invalidation: {
+         *     paths: ["/index.html", "/products/*"]
+         *   }
+         * }
+         * ```
+         * This counts as two invalidations.
+         */
+        paths?: string[];
+      };
+  /**
    * @internal
    */
   _skipHint?: boolean;
@@ -810,6 +894,22 @@ interface Routing {
   protection: Input<Protection>;
   signs: boolean | Output<boolean>;
   hasInlineRoutes: Input<boolean>;
+}
+
+// The invalidation `invalidation` asks for, as #354 does for SST 4's: of every
+// path, on each deploy unless a token is given. Undefined for none.
+function invalidationOf(name: string, args: RouterArgs) {
+  const option = (arg: string) => `The "${arg}" of the "${name}" router`;
+  const invalidation = plain(args.invalidation, option("invalidation"));
+  if (!invalidation) return;
+  const config = invalidation === true ? {} : invalidation;
+  const paths = plainDeep(config.paths, option("invalidation.paths")) ?? ["/*"];
+  if (paths.length === 0) return;
+  return {
+    paths,
+    wait: plain(config.wait, option("invalidation.wait")) ?? false,
+    version: config.token ?? crypto.randomUUID(),
+  };
 }
 
 /**
@@ -983,11 +1083,9 @@ interface Routing {
  * - `routes` is gone. Add each route with `route()` or `routeBucket()`. A router that's
  *   deployed with `routes` switches to `route()` on SST 4's `Router` first, then to this
  *   one: `sst migrate --check` fails on one that hasn't.
- * - `invalidation` is gone. SST 4's `Router` never used it. A site served through the
- *   router invalidates its own files, with its own `invalidation`.
  * - `domain`, `edge`, `edge.viewerRequest`, `edge.viewerResponse`, `protection`,
- *   `protection.edgeFunction`, `waf` and `waf.logging` have to be plain values, not
- *   outputs. So does the pattern you give `route()` and `routeBucket()`.
+ *   `protection.edgeFunction`, `waf`, `waf.logging`, `invalidation`, and its `paths` and
+ *   `wait` have to be plain values, not outputs. So does the pattern you give `route()` and `routeBucket()`.
  * - `nodes.cdn` is the `Cdn` itself, not an output.
  * - `transform` also takes the key-value store, the functions, the Lambda@Edge function
  *   and its role, and each route's entries in the store.
@@ -1022,7 +1120,14 @@ export class Router extends component("sst:aws:Router", parts) {
         "cdn",
         `the "${name}" router`,
       );
+    // Checked before anything's created, and created once the distribution is
+    const invalidation = invalidationOf(name, args);
     this.routing = cdn ? this.reference(name, cdn) : this.create(name, args);
+    if (invalidation)
+      this.part("invalidation", {
+        distributionId: this.nodes.cdn.nodes.distribution.id,
+        ...invalidation,
+      });
     if (!args._skipHint) this.report({ hint: this.url });
   }
 
@@ -1035,12 +1140,6 @@ export class Router extends component("sst:aws:Router", parts) {
       args,
       "routes",
       `Add each route with "route(pattern, url)" or "routeBucket(pattern, bucket)". A Router deployed with "routes" can't move with them: with SST 4, move them to those methods and deploy, then move the stage.`,
-      owner,
-    );
-    notAnOption(
-      args,
-      "invalidation",
-      `sst.aws.Router never used it. A site served through ${owner} invalidates its own files, with its own "invalidation".`,
       owner,
     );
 

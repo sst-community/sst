@@ -3733,6 +3733,7 @@ const parts_9: {
     waf: OptionalPart<WebAcl>;
     wafLogGroup: OptionalPart<LogGroup>;
     wafLogging: OptionalPart<WebAclLoggingConfiguration>;
+    invalidation: OptionalPart<typeof DistributionInvalidation>;
     routeKey: ManyPart<typeof KvKeys>;
     routesUpdate: ManyPart<typeof KvRoutesUpdate>;
 };
@@ -4432,6 +4433,7 @@ edgeFunction: OptionalPart<Function_3>;
 waf: OptionalPart<WebAcl>;
 wafLogGroup: OptionalPart<LogGroup>;
 wafLogging: OptionalPart<WebAclLoggingConfiguration>;
+invalidation: OptionalPart<typeof DistributionInvalidation>;
 routeKey: ManyPart<typeof KvKeys>;
 routesUpdate: ManyPart<typeof KvRoutesUpdate>;
 }>;
@@ -4448,6 +4450,11 @@ export interface RouterArgs extends ComponentArgs<typeof parts_9> {
             injection: Input_2<string>;
             kvStore?: Input_2<string>;
         };
+    };
+    invalidation?: boolean | {
+        wait?: boolean;
+        token?: Input_2<string>;
+        paths?: string[];
     };
     protection?: "none" | "oac" | "oac-with-edge-signing" | {
         mode: "oac-with-edge-signing";

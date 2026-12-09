@@ -25,6 +25,7 @@ import {
 } from "../../../../../src/components/naming";
 import { Bucket } from "./bucket";
 import { OriginAccessControl } from "./providers/origin-access-control";
+import { DistributionInvalidation } from "./providers/distribution-invalidation";
 import { VisibleError } from "../../../../../src/components/error";
 import { RouterUrlRoute } from "./router-url-route";
 import { RouterBucketRoute } from "./router-bucket-route";
@@ -1500,7 +1501,29 @@ export class Router extends Component implements Link.Linkable {
     this.kvNamespace = kvNamespace;
     this.hasInlineRoutes = output(hasInlineRoutes);
     this._protectionMode = protection;
+    createInvalidation();
     registerOutputs();
+
+    function createInvalidation() {
+      if (!args.invalidation) return;
+
+      output(args.invalidation).apply((invalidation) => {
+        if (!invalidation) return;
+        const config = invalidation === true ? {} : invalidation;
+        const paths = config.paths ?? ["/*"];
+        if (paths.length === 0) return;
+        new DistributionInvalidation(
+          `${name}Invalidation`,
+          {
+            distributionId: self.cdn.nodes.distribution.id,
+            paths,
+            wait: config.wait ?? false,
+            version: config.token ?? crypto.randomUUID(),
+          },
+          { parent: self },
+        );
+      });
+    }
 
     function reference() {
       const ref = args as unknown as RouterRef;

@@ -14,6 +14,12 @@ const route = (router: string, pattern?: string) => `${router}Route${pattern}`;
 
 takeover(Router, {
   released: {
+    // The invalidation 4.x makes with `invalidation`, from 4.28.0 (#354), was
+    // one of SST's own dynamic resources too
+    invalidation: (_, { name }) =>
+      sstResource("aws.DistributionInvalidation", {
+        name: `${name}Invalidation`,
+      }),
     routeKey: (_, { name, id }) =>
       [URL_ROUTE, BUCKET_ROUTE].map((type) =>
         sstResource("aws.KvKeys", childOf(type, route(name, id), "RouteKey")),

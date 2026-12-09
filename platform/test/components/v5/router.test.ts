@@ -101,6 +101,23 @@ describe("Router", () => {
             expect(names()).toContain("MyRouterServerCachePolicy");
           },
         },
+        // 4.x's invalidation, from 4.28.0 (#354), was one of SST's own
+        // dynamic resources, which the map releases
+        "an invalidation": {
+          create: (Router, opts) => {
+            new Router(
+              "MyRouter",
+              { invalidation: { paths: ["/index.html"], token: "t1" } },
+              opts,
+            );
+          },
+          check: () =>
+            expect(resource("MyRouterInvalidation").inputs).toMatchObject({
+              paths: ["/index.html"],
+              wait: false,
+              version: "t1",
+            }),
+        },
         "a domain with aliases": (Router, opts) => {
           new Router(
             "MyRouter",
@@ -444,16 +461,63 @@ describe("Router", () => {
     ).toHaveLength(1);
   });
 
-  it("says what to write in place of inline routes and invalidation", () => {
+  it("says what to write in place of inline routes", () => {
     expect(
       () =>
         new Router("MyRouter", {
           routes: { "/*": "https://example.com" },
         } as any),
     ).toThrow(/"routes" isn't an option for the "MyRouter" router\. Add each/);
-    expect(() => new Router("MyRouter", { invalidation: true } as any)).toThrow(
-      /"invalidation" isn't an option for the "MyRouter" router\. sst\.aws\.Router never/,
-    );
+  });
+
+  // As #354 does for SST 4's
+  describe("invalidation", () => {
+    it("invalidates every path on each deploy with true", async () => {
+      new Router("MyRouter", { invalidation: true });
+      await pulumi.settle();
+      const inputs = resource("MyRouterInvalidation").inputs;
+      expect(inputs).toMatchObject({ paths: ["/*"], wait: false });
+      expect(inputs.version).toMatch(/^[0-9a-f-]{36}$/);
+      expect(inputs.distributionId).toBe(
+        resource("MyRouterCdnDistribution").id,
+      );
+    });
+
+    it("invalidates the paths it's given when the token changes, and waits", async () => {
+      new Router("MyRouter", {
+        invalidation: {
+          paths: ["/index.html", "/products/*"],
+          token: output("abc"),
+          wait: true,
+        },
+      });
+      await pulumi.settle();
+      expect(resource("MyRouterInvalidation").inputs).toMatchObject({
+        paths: ["/index.html", "/products/*"],
+        wait: true,
+        version: "abc",
+      });
+    });
+
+    it("makes none without it, with false, or with no paths", async () => {
+      new Router("MyRouter");
+      new Router("False", { invalidation: false });
+      new Router("NoPaths", { invalidation: { paths: [] } });
+      await pulumi.settle();
+      expect(names().filter((n) => n.endsWith("Invalidation"))).toEqual([]);
+    });
+
+    it("has to be a plain value, with its paths and wait", () => {
+      expect(
+        () => new Router("MyRouter", { invalidation: output(true) } as any),
+      ).toThrow(/The "invalidation" of the "MyRouter" router has to be a plain value/);
+      expect(
+        () =>
+          new Router("MyRouter", {
+            invalidation: { paths: output(["/*"]) },
+          } as any),
+      ).toThrow(/The "invalidation.paths" of the "MyRouter" router has to be a plain value/);
+    });
   });
 
   it("refuses kvStores, which a CloudFront function takes one of", () => {
