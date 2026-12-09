@@ -704,6 +704,34 @@ describe("Router", () => {
     );
   });
 
+  // The CDN's transform makes its tags an output, which the CDN gives its
+  // distribution, and the distribution's own transform still keeps them
+  it("keeps them when the CDN's transform and the distribution's both set the tags", async () => {
+    new Router("MyRouter", {
+      transform: {
+        cdn: {
+          tags: { team: "web" },
+          transform: {
+            distribution: (args: any) => {
+              args.tags = { owner: "me" };
+            },
+          },
+        },
+      },
+    } as any);
+    await pulumi.settle();
+    expect(
+      Object.keys(resource("MyRouterCdnDistribution").inputs.tags).sort(),
+    ).toEqual([
+      "owner",
+      "sst:ref:forwards-authorization",
+      "sst:ref:kv",
+      "sst:ref:kv-namespace",
+      "sst:ref:protection",
+      "sst:ref:version",
+    ]);
+  });
+
   // A `$transform` for every router runs on one from `get` too, and isn't
   // meant for it
   it("leaves what a $transform sets on one from get", async () => {

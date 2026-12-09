@@ -92,19 +92,30 @@ export function transformPart<T extends object>(
 }
 
 // The tags the component gave a part that SST reads back: those named `sst:`.
-function sstTagsOf(args: object) {
+// Tags given as an output, as a component gives a part what another
+// component's transform made of them, are read once they're known.
+function sstTagsOf(args: object): SstTags | undefined {
   const tags = (args as { tags?: unknown }).tags;
+  if (Output.isInstance(tags) || tags instanceof Promise)
+    return (output(tags) as OutputInstance<unknown>).apply(
+      (tags) => sstOnly(tags) ?? {},
+    );
+  return sstOnly(tags);
+}
+
+function sstOnly(tags: unknown) {
   if (!isPlainObject(tags)) return undefined;
   const kept = Object.entries(tags).filter(([key]) => key.startsWith("sst:"));
   return kept.length > 0 ? Object.fromEntries(kept) : undefined;
 }
 
+type SstTags =
+  | Record<string, unknown>
+  | OutputInstance<Record<string, unknown>>;
+
 // A part's args with SST's tags put back over what a transform made of its
 // tags
-function withTags<T extends object>(
-  args: T,
-  kept: Record<string, unknown> | undefined,
-): T {
+function withTags<T extends object>(args: T, kept: SstTags | undefined): T {
   if (kept === undefined) return args;
   return {
     ...args,

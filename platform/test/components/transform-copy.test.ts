@@ -112,6 +112,32 @@ describe("transformPart", () => {
       });
     });
 
+    // As a component passes on what another's transform made of the tags
+    it("when the component gives them as an output", async () => {
+      const [, transformed] = transformPart<any>(
+        (args: any) => {
+          args.tags = { team: "web" };
+        },
+        "C",
+        { ...defaults(), tags: output(defaults().tags) },
+        {},
+      );
+      expect(await tagsOf(transformed)).toEqual({
+        team: "web",
+        "sst:ref:version": "2",
+      });
+      // Without SST's tags in them, it's what the transform made of them
+      const [, plain] = transformPart<any>(
+        (args: any) => {
+          args.tags = { team: "web" };
+        },
+        "C",
+        { name: "x", tags: output({ owner: "sst" }) },
+        {},
+      );
+      expect(await tagsOf(plain)).toEqual({ team: "web" });
+    });
+
     it("and changes nothing without a transform, or without SST's tags", () => {
       const args = defaults();
       expect(transformPart(undefined, "C", args, {})[1]).toBe(args);
