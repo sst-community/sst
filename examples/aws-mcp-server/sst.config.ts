@@ -59,7 +59,8 @@
  * sst deploy
  * ```
  *
- * The products are added to the table once. Later deploys keep the stock as it is.
+ * The products are added to the table once. A later deploy does not change their
+ * stock, price or name.
  *
  * ### Try it
  *
