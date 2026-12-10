@@ -90,6 +90,18 @@ describe("image service and the site's own assets", () => {
     it("changes nothing when only the build service is sharp", () => {
       assert.deepEqual(setup({ image: split(SHARP, NOOP) }), []);
     });
+
+    it("does not fail, and changes nothing, without a runtime service", () => {
+      const service = { build: { entrypoint: SHARP } };
+      assert.deepEqual(setup({ image: { service } }), []);
+    });
+
+    it("does not fail, and changes nothing, when the runtime service isn't an object", () => {
+      for (const runtime of [null, "sharp", {}]) {
+        const service = { build: { entrypoint: SHARP }, runtime };
+        assert.deepEqual(setup({ image: { service } }), [], JSON.stringify(runtime));
+      }
+    });
   });
 
   it("does not fail when the service has no entrypoint", () => {
