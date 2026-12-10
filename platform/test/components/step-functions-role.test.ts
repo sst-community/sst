@@ -94,6 +94,24 @@ async function statements(provider?: aws.Provider) {
   return JSON.parse(policy) as { actions: string[]; resources: string[] }[];
 }
 
+describe("StepFunctions role", () => {
+  it("lets a state machine stop and redrive the executions it starts", async () => {
+    const perms = await statements();
+    const states = perms.filter((p) =>
+      p.actions.some((a) => a.startsWith("states:")),
+    );
+    expect(states).toHaveLength(1);
+    expect(states[0].actions).toEqual(
+      expect.arrayContaining([
+        "states:StartExecution",
+        "states:StopExecution",
+        "states:DescribeExecution",
+        "states:RedriveExecution",
+      ]),
+    );
+  });
+});
+
 describe("StepFunctions role with a Map", () => {
   beforeAll(async () => {
     await import("../../src/components/aws/step-functions");
