@@ -36,7 +36,7 @@ bun run test:cli
 bun run test:platform
 ```
 
-The components' tests need Node 22 or later.
+The components' tests need Node 22 or later. The tests of the `astro-sst` adapter in `packages/` need Node 22.23.4 or later, which the Astro 7.4 they run against requires.
 
 If the change affects what gets deployed or how `sst dev` behaves, try it on an example app and say what you ran in the pull request.
 

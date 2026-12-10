@@ -6,4 +6,5 @@ defineSuite({
   importName: "@sst-community/astro-sst",
   polyfills: false,
   fetchFile: "custom-fetch",
+  splitImageService: true,
 });
