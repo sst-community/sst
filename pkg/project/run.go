@@ -24,6 +24,7 @@ import (
 	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/global"
 	"github.com/sst/sst/v3/pkg/id"
+	"github.com/sst/sst/v3/pkg/journal"
 	"github.com/sst/sst/v3/pkg/js"
 	"github.com/sst/sst/v3/pkg/process"
 	"github.com/sst/sst/v3/pkg/project/provider"
@@ -307,6 +308,23 @@ func (p *Project) run(ctx context.Context, input *StackInput) error {
 	}
 
 	env := p.programEnv(os.Environ(), passphrase, workdir.Backend(), secrets, fallback, input.Server)
+	// Pulumi journals its steps instead of rewriting the state file: pkg/journal.
+	var journaled *journal.Server
+	if flag.SST_PULUMI_JOURNALING && input.Command != "diff" {
+		journaled, err = journal.Start(journal.Options{
+			StatePath: workdir.state(),
+			Org:       "organization",
+			Project:   p.app.Name,
+			Stack:     p.app.Stage,
+			Dir:       workdir.Backend(),
+		})
+		if err != nil {
+			return err
+		}
+		defer journaled.Close()
+		workdir.beforePush = journaled.Save
+		env = append(env, journaled.Env()...)
+	}
 	pulumiPath := global.PulumiPath()
 	if flag.SST_PULUMI_PATH != "" {
 		pulumiPath = flag.SST_PULUMI_PATH
@@ -769,6 +787,25 @@ loop:
 		}
 	}
 
+	if journaled != nil {
+		journaled.Close()
+		// The state file lags behind what Pulumi did: it is not the update's
+		// result, and pushing it would leave resources out of the state.
+		if err := journaled.Err(); err != nil {
+			err = fmt.Errorf("the journaling backend could not save the state: %w", err)
+			// The journal runs on every command but diff, so the partial pushes
+			// are running: stopped, as below. The update is recorded as failed,
+			// as `sst unlock` records one.
+			partialCancel()
+			<-partialDone
+			update.TimeCompleted = time.Now().Format(time.RFC3339)
+			update.Errors = append(update.Errors, provider.SummaryError{Message: err.Error()})
+			if err := provider.PutUpdate(p.home, p.app.Name, p.app.Stage, update); err != nil {
+				log.Error("recording the update", "err", err)
+			}
+			return err
+		}
+	}
 	log.Info("parsing state")
 	complete, err := getCompletedEvent(context.Background(), passphrase, workdir, p.speaks())
 	if err != nil {
