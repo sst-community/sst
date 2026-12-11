@@ -26,6 +26,10 @@ import { DevCommand } from "../experimental/dev-command.js";
 import { DurationMinutes, toSeconds } from "../duration.js";
 import { Input } from "../input.js";
 import {
+  buildsImageWithDocker,
+  warnIfDockerIsDown,
+} from "../../util/docker.js";
+import {
   FargateBaseArgs,
   FargateContainerArgs,
   createExecutionRole,
@@ -1788,6 +1792,7 @@ export class Service extends Component implements Link.Linkable {
     const clusterName = args.cluster.nodes.cluster.name;
     const region = getRegionOutput({}, opts).region;
     const dev = normalizeDev();
+    if (!dev && buildsImageWithDocker(args)) warnIfDockerIsDown();
     const wait = output(args.wait ?? false);
     const architecture = normalizeArchitecture(args);
     const cpu = normalizeCpu(args);

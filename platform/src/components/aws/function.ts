@@ -58,6 +58,7 @@ import { lazy } from "../../util/lazy.js";
 import { Efs } from "./efs.js";
 import { FunctionEnvironmentUpdate } from "./providers/function-environment-update.js";
 import { warnOnce } from "../../util/warn.js";
+import { warnIfDockerIsDown } from "../../util/docker.js";
 import {
   normalizeRouteArgs,
   routerKvDeletedWith,
@@ -2609,6 +2610,8 @@ export class Function extends Component implements Link.Linkable {
           containerCache,
         ]) => {
           if (!isContainer || dev) return;
+
+          warnIfDockerIsDown();
 
           const authToken = ecr.getAuthorizationTokenOutput({
             registryId: bootstrapData.assetEcrRegistryId,
