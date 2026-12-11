@@ -1,5 +1,9 @@
 # astro-sst
 
+## 4.0.1
+
+- `astro build` works with Astro 7.4's separate image services for the build and the server, `image.service: { build, runtime }`. The adapter read the entrypoint of the whole setting, which has none in that form, so the build failed with `Cannot read properties of undefined (reading 'endsWith')`. It now reads the `runtime` service's, the one that runs in the function. Apps that name one service aren't affected. ([#392](https://github.com/sst-community/sst/pull/392))
+
 ## 4.0.0
 
 The first release as `@sst-community/astro-sst`, from the sst-community fork.
