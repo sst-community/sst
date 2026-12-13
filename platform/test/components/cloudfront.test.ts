@@ -814,6 +814,86 @@ describe("CloudFront router", () => {
   });
 });
 
+describe("S3 routes of a site", () => {
+  const S3_DOMAIN = "assets.s3.us-east-1.amazonaws.com";
+  const SERVER = "server.lambda-url.us-east-1.on.aws";
+
+  // A static site with a /training folder and a custom 404 page, as StaticSite
+  // and the SSR sites store it.
+  function staticSite(routes = ["/training"]) {
+    return {
+      custom404: "/404.html",
+      s3: { domain: S3_DOMAIN, dir: "", routes },
+    };
+  }
+
+  async function route(uri: string, metadata: Record<string, any>) {
+    let origin: any;
+    const { event, routeSite } = loadRouteSite({
+      uri,
+      headers: { host: { value: "example.com" } },
+      updateRequestOrigin: (o) => (origin = o),
+    });
+    await routeSite("test", metadata);
+    return { uri: event.request.uri, origin: origin?.domainName };
+  }
+
+  it("sends the folder itself to its index.html", async () => {
+    expect((await route("/training", staticSite())).uri).toBe(
+      "/training/index.html",
+    );
+    expect((await route("/training/", staticSite())).uri).toBe(
+      "/training/index.html",
+    );
+  });
+
+  it("sends a path inside the folder to S3", async () => {
+    expect((await route("/training/intro", staticSite())).uri).toBe(
+      "/training/intro/index.html",
+    );
+    expect((await route("/training/a.pdf", staticSite())).uri).toBe(
+      "/training/a.pdf",
+    );
+  });
+
+  it("does not match a path that only starts with the folder's name", async () => {
+    // The regression (anomalyco/sst#6952). /training2 used to match the
+    // /training route, so it was rewritten to /training2/index.html, which
+    // isn't in the bucket, and S3 answered AccessDenied in place of the 404
+    // page.
+    expect((await route("/training2", staticSite())).uri).toBe("/404.html");
+    expect((await route("/training-old", staticSite())).uri).toBe("/404.html");
+    expect((await route("/trainings/x", staticSite())).uri).toBe("/404.html");
+  });
+
+  it("sends such a path to the server of an SSR site", async () => {
+    // An SSR site's prerendered folder used to take a server route that
+    // starts with the same name.
+    const result = await route("/blogging", {
+      s3: { domain: S3_DOMAIN, dir: "/_assets", routes: ["/blog"] },
+      servers: [[SERVER, 0, 0]],
+    });
+    expect(result.origin).toBe(SERVER);
+    expect(result.uri).toBe("/blogging");
+  });
+
+  it("still matches a deep route such as /_next/static", async () => {
+    const result = await route("/_next/static/css/a.css", {
+      s3: { domain: S3_DOMAIN, dir: "/_assets", routes: ["/_next/static"] },
+      servers: [[SERVER, 0, 0]],
+    });
+    expect(result.uri).toBe("/_assets/_next/static/css/a.css");
+    expect(result.origin).toBe(S3_DOMAIN);
+  });
+
+  it("matches everything for a route of /", async () => {
+    // `assets.routes: ["/"]` is stored as "/".
+    expect((await route("/anything/here", staticSite(["/"]))).uri).toBe(
+      "/anything/here/index.html",
+    );
+  });
+});
+
 describe("a request that matches no route", () => {
   const request = (uri: string) => ({
     uri,

@@ -2999,11 +2999,12 @@ async function routeSite(kvNamespace, metadata) {
     return;
   } catch (e) {}
 
-  // Route to S3 routes
+  // Route to S3 routes, at a segment boundary: the /training folder takes /training
+  // and /training/..., not /training2
   if (metadata.s3 && metadata.s3.routes) {
     for (var i=0, l=metadata.s3.routes.length; i<l; i++) {
       const route = metadata.s3.routes[i];
-      if (baselessUri.startsWith(route)) {
+      if ((baselessUri + "/").startsWith(route.replace(/\/$/, "") + "/")) {
         event.request.uri = s3Key(metadata, event.request.uri, baselessUri);
         // uri ends with /, ie. /usage/ -> /usage/index.html
         if (event.request.uri.endsWith("/")) {
