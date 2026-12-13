@@ -426,6 +426,7 @@ export interface FunctionArgs {
     | "python3.12"
     | "python3.13"
     | "python3.14"
+    | "python3.15"
   >;
   /**
    * Path to the source code directory for the function. By default, the handler is
