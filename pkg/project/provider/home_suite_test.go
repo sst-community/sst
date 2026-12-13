@@ -77,6 +77,7 @@ func runHomeSuite(t *testing.T, newHome func() Home) {
 		{"purge removes everything", testPurge},
 		{"stages with resources are listed", testListStages},
 		{"deploy history is found", testDeployHistory},
+		{"an ejected stage isn't locked until the eject is undone", testEjectedRefusesLock},
 	}
 	for _, c := range cases {
 		c := c
@@ -90,7 +91,7 @@ func runHomeSuite(t *testing.T, newHome func() Home) {
 						t.Errorf("purging %s/%s: %v", app, stage, err)
 					}
 				}
-				for _, kind := range []string{"lock", "lock5", "app"} {
+				for _, kind := range []string{"lock", "lock5", "app", "ejected"} {
 					if versioned, ok := home.(VersionedHome); ok {
 						versioned.RemoveVersions(context.Background(), Key{Kind: kind, App: app, Stage: "dev"}, false)
 					} else {
@@ -842,3 +843,51 @@ func (m *memoryHome) RemovePassphrase(ctx context.Context, app, stage string) er
 }
 
 func (m *memoryHome) Info() (util.KeyValuePairs[string], error) { return nil, nil }
+
+func testEjectedRefusesLock(t *testing.T, home Home, app string) {
+	if ejected, err := GetEjected(home, app, "dev"); err != nil || ejected != nil {
+		t.Fatalf("a stage that wasn't ejected: %+v, %v", ejected, err)
+	}
+	// The eject holds the lock while it records it
+	update, err := Lock(home, "test", "eject", app, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := &Ejected{Created: time.Now(), Dir: "/app/infra", Backend: "s3://state", Stack: "dev"}
+	if err := PutEjected(home, app, "dev", record); err != nil {
+		t.Fatal(err)
+	}
+	if err := Unlock(home, app, "dev", update, StageAfter{Moved: true, Ejected: true}); err != nil {
+		t.Fatal(err)
+	}
+	// A CLI from before sst eject doesn't read the record: the lock is held,
+	// and its force unlock leaves what's marked as a tombstone
+	var held lockData
+	if err := getJSON(home, lockKey(app, "dev"), false, &held); err != nil || held.Created.IsZero() || !held.Tombstone {
+		t.Fatalf("the ejected stage's lock: %+v, %v", held, err)
+	}
+	if err := takeLock(home, lockKey(app, "dev"), []byte(`{"updateID":"old"}`), "old"); !errors.Is(err, ErrLockExists) {
+		t.Fatalf("an older CLI took the ejected stage's lock: %v", err)
+	}
+	if _, err := ForceUnlock(home, "test", app, "dev"); err == nil || !strings.Contains(err.Error(), "ejected to a Pulumi project") {
+		t.Fatalf("sst unlock on an ejected stage: %v", err)
+	}
+	_, err = Lock(home, "test", "deploy", app, "dev")
+	if err == nil || !strings.Contains(err.Error(), "ejected to a Pulumi project") || !strings.Contains(err.Error(), "s3://state") {
+		t.Fatalf("got %v", err)
+	}
+	// The next run is refused the same way
+	if _, err := Lock(home, "test", "deploy", app, "dev"); errors.Is(err, ErrLockExists) {
+		t.Fatal("the refusal left the lock taken")
+	}
+	if err := RemoveEjected(home, app, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	update, err = Lock(home, "test", "deploy", app, "dev")
+	if err != nil {
+		t.Fatalf("after the undo: %v", err)
+	}
+	if err := Unlock(home, app, "dev", update, StageAfter{Moved: true}); err != nil {
+		t.Fatal(err)
+	}
+}

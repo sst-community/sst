@@ -31,15 +31,25 @@ func Find(neededFor string) (string, error) {
 // what it printed, or an error with the first line of what it said went
 // wrong, after the command: "pulumi stack export: ..."
 func Run(cli, dir string, stdin io.Reader, args ...string) ([]byte, error) {
+	return RunWith(cli, dir, nil, stdin, args...)
+}
+
+// RunWith is Run with more in pulumi's environment, like
+// PULUMI_BACKEND_URL=s3://state, which goes before what the shell has
+func RunWith(cli, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
 	cmd := process.Command(cli, append(args, "--non-interactive")...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "PULUMI_SKIP_UPDATE_CHECK=true")
+	cmd.Env = append(append(os.Environ(), "PULUMI_SKIP_UPDATE_CHECK=true"), env...)
 	cmd.Stdin = stdin
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		message := strings.TrimPrefix(FirstLine(stderr.String()), "error: ")
+		// A list, like "2 errors occurred:", is said in full
+		if strings.HasSuffix(message, ":") {
+			message = strings.TrimPrefix(strings.TrimSpace(stderr.String()), "error: ")
+		}
 		if message == "" {
 			message = err.Error()
 		}
