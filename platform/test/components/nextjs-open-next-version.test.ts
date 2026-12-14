@@ -29,6 +29,16 @@ describe("defaultOpenNextVersion", () => {
     ["^16.5.0", "4.3.0"],
     ["17.0.0", "4.3.0"],
     ["latest", "4.3.0"],
+    // A prerelease comes before its version, as in semver.
+    ["15.5.28-canary.0", "3.9.14"],
+    ["15.5.29-canary.0", "3.9.14"],
+    ["15.5.30-canary.1", "4.3.0"],
+    ["16.4.4-canary.0", "3.9.14"],
+    ["16.4.5-canary.0", "3.9.14"],
+    ["^16.5.0-canary.2", "4.3.0"],
+    // A prerelease of a major compares as that major.
+    ["15.0.0-rc.1", "3.9.14"],
+    ["16.0.0-canary.3", "3.9.14"],
   ])("next %s builds with OpenNext %s", (next, expected) => {
     expect(defaultOpenNextVersion(next)).toBe(expected);
   });
