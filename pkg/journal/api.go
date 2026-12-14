@@ -413,9 +413,19 @@ func (s *Server) complete(w http.ResponseWriter, r *http.Request, u *update) {
 		s.error(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// An update whose journal failed does not complete, whatever status
+	// Pulumi gives it: every call fails, the CLI's retries included, so the
+	// update fails here. What the journal applied is still saved, above.
 	s.mu.Lock()
-	u.status = req.Status
+	failed := s.failed
+	if failed == nil {
+		u.status = req.Status
+	}
 	s.mu.Unlock()
+	if failed != nil {
+		s.error(w, http.StatusInternalServerError, failed.Error())
+		return
+	}
 	s.log.Info("update completed", "update", u.id, "status", req.Status)
 	w.WriteHeader(http.StatusNoContent)
 }

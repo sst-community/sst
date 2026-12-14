@@ -226,14 +226,34 @@ func TestABrokenJournalKeepsWhatItAcknowledged(t *testing.T) {
 	code, body = call(t, s, "PATCH", path+"/journalentries", lease, creation(bucket(1)), false)
 	expect(t, "a batch after the journal broke", code, http.StatusInternalServerError, body)
 
-	code, body = call(t, s, "POST", path+"/complete", lease, map[string]any{"status": "failed"}, false)
-	expect(t, "completing the failed update", code, http.StatusNoContent, body)
+	completionFails(t, s, path, lease, "failed", "applying a journal entry")
 	if got := bucketIDs(t, statePath); !slices.Equal(got, []resource.ID{bucket(0).ID}) {
 		t.Errorf("buckets in the file: %v, want the acknowledged one", got)
 	}
 	s.Close()
 	if err := s.Err(); err != nil {
 		t.Errorf("Err after a final save that went through: %v", err)
+	}
+}
+
+// completionFails checks that the update at path cannot complete with the
+// given status once its journal failed: every call gets a 500 with the
+// journal's error, the CLI's retries included, and the update stays in
+// progress.
+func completionFails(t *testing.T, s *Server, path, lease, status, why string) {
+	t.Helper()
+	for _, attempt := range []string{"completing the update whose journal failed", "completing it again, as the CLI retries"} {
+		code, body := call(t, s, "POST", path+"/complete", lease, map[string]any{"status": status}, false)
+		if code != http.StatusInternalServerError || !strings.Contains(string(body), why) {
+			t.Errorf("%s: %d %s, want a 500 saying %q", attempt, code, body, why)
+		}
+	}
+	code, body := call(t, s, "GET", stackPath, user(s), nil, false)
+	expect(t, "the stack", code, http.StatusOK, body)
+	var stack apitype.Stack
+	decodeInto(t, body, &stack)
+	if stack.CurrentOperation == nil {
+		t.Error("the update whose journal failed counts as completed")
 	}
 }
 
@@ -273,16 +293,26 @@ func TestAStateThatFailsTheIntegrityCheckStopsTheUpdate(t *testing.T) {
 	}}
 	code, body = call(t, s, "PATCH", path+"/journalentries", lease, more, false)
 	expect(t, "a batch after the check failed", code, http.StatusInternalServerError, body)
+	completionFails(t, s, path, lease, "failed", "refers to missing dependency")
 }
 
-// When the completion is what saves such a state, the completion fails.
+// When the completion is what saves such a state, the completion fails, and
+// so does every retry of it: the update fails there, as it does without the
+// journal. The state is written with the error recorded, and it is the
+// update's result, so Err stays nil and SST pushes it.
 func TestACompletionThatSavesAStateThatFailsTheIntegrityCheckFails(t *testing.T) {
-	s, _ := startOn(t)
+	s, statePath := startOn(t)
 	path, lease := begin(t, s, "update")
 	code, body := call(t, s, "PATCH", path+"/journalentries", lease, creation(orphan()), false)
 	expect(t, "a bucket with a missing dependency", code, http.StatusNoContent, body)
-	code, body = call(t, s, "POST", path+"/complete", lease, map[string]any{"status": "succeeded"}, false)
-	expect(t, "completing with a missing dependency", code, http.StatusInternalServerError, body)
+	completionFails(t, s, path, lease, "succeeded", "refers to missing dependency")
+	if record := readLatest(t, statePath).Latest.Metadata.IntegrityErrorMetadata; record == nil {
+		t.Error("the state does not record the integrity error")
+	}
+	s.Close()
+	if err := s.Err(); err != nil {
+		t.Errorf("Err after a final save that went through: %v", err)
+	}
 }
 
 // The record of an integrity error the state the update started from carries
