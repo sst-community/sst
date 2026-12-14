@@ -16,6 +16,7 @@ import (
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/sst/sst/v3/pkg/global"
 )
 
 // These tests hold the backend to Pulumi Cloud's OpenAPI spec for every call
@@ -488,6 +489,21 @@ func TestEntriesReachTheFile(t *testing.T) {
 	decodeInto(t, exported.Deployment, &base)
 	if len(base.Resources) != 1 {
 		t.Errorf("the export has %d resources, want the stack alone", len(base.Resources))
+	}
+}
+
+// The state the journal writes names the Pulumi version SST runs in its
+// manifest, as the state Pulumi writes names it.
+func TestTheManifestNamesThePulumiVersion(t *testing.T) {
+	s, path := startOn(t)
+	update, lease := begin(t, s, "update")
+	code, body := call(t, s, "PATCH", update+"/journalentries", lease, creation(bucket(0)), false)
+	expect(t, "journal entries", code, http.StatusNoContent, body)
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if got := readLatest(t, path).Latest.Manifest.Version; got != global.PULUMI_VERSION {
+		t.Errorf("the manifest names Pulumi %q, want %q", got, global.PULUMI_VERSION)
 	}
 }
 

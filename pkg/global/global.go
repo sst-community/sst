@@ -5,10 +5,22 @@ import (
 	"path/filepath"
 
 	"github.com/pulumi/pulumi/sdk/v3"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/version"
 	"github.com/sst/sst/v3/pkg/flag"
 )
 
 var PULUMI_VERSION = "v" + sdk.Version.String()
+
+func init() {
+	// Pulumi's code stamps what it writes, such as a state's manifest, with
+	// the version of the Pulumi CLI it is built into, which Pulumi's build sets
+	// at link time. Built into SST, it gets the version of the Pulumi SST
+	// runs, unless a build set one.
+	if version.Version == "" {
+		version.Version = PULUMI_VERSION
+	}
+}
+
 var BUN_VERSION = func() string {
 	if flag.SST_BUN_VERSION != "" {
 		return flag.SST_BUN_VERSION
