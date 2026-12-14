@@ -416,9 +416,9 @@ export interface NextjsArgs extends SsrSiteArgs {
    * The default OpenNext version is auto-detected based on your Next.js version and pinned to the version of SST you have.
    * :::
    *
-   * By default, SST auto-detects the Next.js version from your `package.json` and picks a compatible OpenNext version. For Next.js 15.5.29 to 15.x.x, and 16.4.5 and later, it uses `4.3.0`. For older Next.js 15 and 16 versions and their prereleases, which OpenNext 4.3.0 doesn't support, it uses `3.9.14`, as it does when it can't read the Next.js version (for example `workspace:*`). A range is read as its lowest version. For Next.js 14, it uses `3.6.6` since newer versions of OpenNext dropped Next.js 14 support. If set, this overrides the auto-detection.
+   * By default, SST auto-detects the Next.js version from your `package.json` and picks a compatible OpenNext version. For Next.js 15.5.29 to 15.x.x, and 16.4.5 and later, it uses `4.3.0`. For older Next.js 15 and 16 versions, which OpenNext 4.3.0 doesn't support, it uses `3.9.14`. So do the prereleases of 15.5.29 and 16.4.5 (`16.4.5-canary.0`), since they come before those versions, and a Next.js version it can't read (for example `workspace:*`). A range is read as its lowest version. For Next.js 14, it uses `3.6.6` since newer versions of OpenNext dropped Next.js 14 support. If set, this overrides the auto-detection.
    *
-   * You can [find the defaults in the source](https://github.com/sst-community/sst/blob/main/platform/src/components/aws/nextjs.ts#L16) under `DEFAULT_OPEN_NEXT_VERSION`.
+   * You can [find how the default is chosen in the source](https://github.com/sst-community/sst/blob/main/platform/src/components/aws/nextjs.ts#L16), in `defaultOpenNextVersion()` and the `DEFAULT_OPEN_NEXT_VERSION` constants above it.
    * OpenNext changed its package name from `open-next` to `@opennextjs/aws` in version `3.1.4`. SST will choose the correct one based on the version you provide.
    *
    * @default Auto-detected based on your Next.js version.
