@@ -251,8 +251,10 @@ func (s *Server) save(final bool) (bool, error) {
 		"build", built.Sub(start), "encode", encoded.Sub(built), "write", written.Sub(encoded))
 	if invalid != nil {
 		// Pulumi fails the update at the step that broke the state. Here the
-		// journal fails, and refuses Pulumi's next batch.
-		return true, s.fail(fmt.Errorf("failed to verify snapshot: %w", invalid))
+		// journal fails, and refuses Pulumi's next batch and its completion.
+		// Pulumi's wording, and its name for the error, which SST looks for in
+		// Pulumi's output to tell the user the state is corrupted.
+		return true, s.fail(fmt.Errorf("failed to verify snapshot: snapshot integrity error: %w", invalid))
 	}
 	return true, nil
 }

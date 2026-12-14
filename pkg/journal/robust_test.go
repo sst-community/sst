@@ -257,6 +257,9 @@ func completionFails(t *testing.T, s *Server, path, lease, status, why string) {
 	}
 }
 
+// integrityError starts the error of a state that fails the integrity check.
+const integrityError = "failed to verify snapshot: snapshot integrity error: "
+
 // orphan is a bucket that depends on one the state does not have.
 func orphan() apitype.ResourceV3 {
 	b := bucket(0)
@@ -273,8 +276,10 @@ func TestAStateThatFailsTheIntegrityCheckStopsTheUpdate(t *testing.T) {
 	code, body := call(t, s, "PATCH", path+"/journalentries", lease, creation(orphan()), false)
 	expect(t, "a bucket with a missing dependency", code, http.StatusNoContent, body)
 
+	// Named as SST's check of Pulumi's output names it (pkg/project/run.go),
+	// to tell the user the state is corrupted.
 	err := s.Save()
-	if err == nil || !strings.Contains(err.Error(), "refers to missing dependency") {
+	if err == nil || !strings.HasPrefix(err.Error(), integrityError) || !strings.Contains(err.Error(), "refers to missing dependency") {
 		t.Fatalf("saving a state with a missing dependency: %v", err)
 	}
 	if got := bucketIDs(t, statePath); !slices.Equal(got, []resource.ID{orphan().ID}) {
@@ -305,7 +310,7 @@ func TestACompletionThatSavesAStateThatFailsTheIntegrityCheckFails(t *testing.T)
 	path, lease := begin(t, s, "update")
 	code, body := call(t, s, "PATCH", path+"/journalentries", lease, creation(orphan()), false)
 	expect(t, "a bucket with a missing dependency", code, http.StatusNoContent, body)
-	completionFails(t, s, path, lease, "succeeded", "refers to missing dependency")
+	completionFails(t, s, path, lease, "succeeded", integrityError+"resource")
 	if record := readLatest(t, statePath).Latest.Metadata.IntegrityErrorMetadata; record == nil {
 		t.Error("the state does not record the integrity error")
 	}
