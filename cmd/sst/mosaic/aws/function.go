@@ -1161,8 +1161,8 @@ const rebuildDelay = 100 * time.Millisecond
 
 // longestInvocation is how long a worker running an invocation through a
 // rebuild is left to finish it, when the invocation came without a deadline.
-// Lambda sends one, and its longest timeout is 15 minutes.
-var longestInvocation = 15 * time.Minute
+// Lambda sends one, and its longest timeout is 30 minutes.
+var longestInvocation = 30 * time.Minute
 
 // forgetAfter is how long sst dev keeps the environment of a worker that
 // stopped, as when it exited after a minute without work, to start it again

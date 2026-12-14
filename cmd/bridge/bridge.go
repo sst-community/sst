@@ -240,7 +240,7 @@ func run() error {
 				}
 				if msg.Type == bridge.MessagePing {
 					if isPingFor(msg, writer.ID()) {
-						timeout = time.Minute * 15
+						timeout = answerTimeout(deadline, time.Now())
 					}
 					continue
 				}
@@ -267,6 +267,20 @@ func pingTimeoutOf(value string) time.Duration {
 		return defaultPingTimeout
 	}
 	return time.Duration(ms) * time.Millisecond
+}
+
+// longestInvocation is how long Lambda lets an invocation run at most: 30
+// minutes for a function that isn't on Lambda Managed Instances.
+const longestInvocation = 30 * time.Minute
+
+// answerTimeout is how long the bridge waits for sst dev's answer once sst dev
+// has pinged it: until Lambda's deadline for the invocation, or the longest an
+// invocation can run when it came without one.
+func answerTimeout(deadline time.Time, now time.Time) time.Duration {
+	if deadline.IsZero() {
+		return longestInvocation
+	}
+	return max(deadline.Sub(now), 0)
 }
 
 // The error type of an invocation that failed because sst dev didn't run it.
