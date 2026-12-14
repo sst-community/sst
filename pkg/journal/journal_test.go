@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -35,9 +36,7 @@ const randomPlugin = "resource-random-v4.21.4"
 func pulumiEnv(t *testing.T) (string, []string) {
 	t.Helper()
 	cli := global.PulumiPath()
-	if _, err := os.Stat(cli); err != nil {
-		t.Skipf("no Pulumi CLI at %s", cli)
-	}
+	pinnedCLI(t, cli)
 	plugin := filepath.Join(global.ConfigDir(), "plugins", randomPlugin)
 	if _, err := os.Stat(plugin); err != nil {
 		t.Skipf("no %s plugin at %s", randomPlugin, plugin)
@@ -56,6 +55,47 @@ func pulumiEnv(t *testing.T) (string, []string) {
 		"PULUMI_SKIP_UPDATE_CHECK=true",
 		"PULUMI_IGNORE_AMBIENT_PLUGINS=true",
 	)
+}
+
+// pinnedCLI skips the test unless the Pulumi CLI at cli is the one SST runs, of
+// its Pulumi SDK's version, as `sst` itself checks it before installing its
+// own (global.NeedsPulumi).
+func pinnedCLI(t *testing.T, cli string) {
+	t.Helper()
+	if _, err := os.Stat(cli); err != nil {
+		t.Skipf("no Pulumi CLI at %s", cli)
+	}
+	cmd := exec.Command(cli, "version")
+	cmd.Env = append(os.Environ(), "PULUMI_HOME="+t.TempDir())
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("%s version: %v", cli, err)
+	}
+	if version := strings.TrimSpace(string(out)); version != global.PULUMI_VERSION {
+		t.Skipf("the Pulumi CLI at %s is %s, not the %s SST runs", cli, version, global.PULUMI_VERSION)
+	}
+}
+
+// A Pulumi CLI of another version than the one SST runs skips the end-to-end
+// tests: what they would find is about that CLI, not about the backend.
+func TestOnlyThePinnedPulumiRunsTheEndToEndTests(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake CLI is a shell script")
+	}
+	for version, skips := range map[string]bool{global.PULUMI_VERSION: false, "v3.215.0": true} {
+		cli := filepath.Join(t.TempDir(), "pulumi")
+		if err := os.WriteFile(cli, []byte("#!/bin/sh\necho "+version+"\n"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		skipped := false
+		t.Run(version, func(t *testing.T) {
+			defer func() { skipped = t.Skipped() }()
+			pinnedCLI(t, cli)
+		})
+		if skipped != skips {
+			t.Errorf("a Pulumi CLI %s: skipped %v, want %v", version, skipped, skips)
+		}
+	}
 }
 
 // project writes a Pulumi YAML program with n random strings, each one
