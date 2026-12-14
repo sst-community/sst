@@ -769,13 +769,7 @@ loop:
 			stderr := strings.TrimSpace(string(data))
 			if stderr != "" {
 				if strings.Contains(stderr, "snapshot integrity") {
-					errors = append(errors, Error{
-						Message: "Your app state is corrupted.",
-						Help: []string{
-							"Run `sst state repair` to fix state integrity issues",
-							"Learn more: https://sst-community.github.io/sst/docs/reference/cli/#state-repair",
-						},
-					})
+					errors = append(errors, stateCorrupted())
 				} else {
 					msg := strings.SplitN(stderr, "\n", 2)[0]
 					msg = strings.TrimPrefix(msg, "error: ")
@@ -784,6 +778,15 @@ loop:
 					})
 				}
 			}
+		}
+	}
+
+	// Pulumi checks the state's integrity again when it completes the update,
+	// after the summary: a state that fails it fails Pulumi with no error in
+	// the events
+	if cmd.ProcessState.ExitCode() > 0 {
+		if data, err := os.ReadFile(pulumiStderr.Name()); err == nil {
+			errors = withCorruptedState(errors, string(data))
 		}
 	}
 
@@ -974,4 +977,30 @@ func pushPartials(interrupted <-chan struct{}, stopped <-chan struct{}, requests
 		}
 		push()
 	}
+}
+
+// The error of a run whose state Pulumi found corrupted
+func stateCorrupted() Error {
+	return Error{
+		Message: "Your app state is corrupted.",
+		Help: []string{
+			"Run `sst state repair` to fix state integrity issues",
+			"Learn more: https://sst-community.github.io/sst/docs/reference/cli/#state-repair",
+		},
+	}
+}
+
+// The errors of a run whose Pulumi failed, with the corrupted state its stderr
+// reports, once
+func withCorruptedState(errors []Error, stderr string) []Error {
+	if !strings.Contains(stderr, "snapshot integrity") {
+		return errors
+	}
+	corrupted := stateCorrupted()
+	for _, e := range errors {
+		if e.Message == corrupted.Message {
+			return errors
+		}
+	}
+	return append(errors, corrupted)
 }
