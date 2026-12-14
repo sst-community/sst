@@ -13,8 +13,25 @@ import { Bucket, BucketArgs } from "./bucket.js";
 import { CdnArgs } from "./cdn.js";
 import { transform, Transform } from "../component.js";
 
-const DEFAULT_OPEN_NEXT_VERSION = "3.9.14";
+const DEFAULT_OPEN_NEXT_VERSION = "4.3.0";
+// The last OpenNext version that supports the Next.js 15 and 16 versions
+// below DEFAULT_OPEN_NEXT_VERSION's peer range.
+const DEFAULT_OPEN_NEXT_VERSION_NEXT15 = "3.9.14";
 const DEFAULT_OPEN_NEXT_VERSION_NEXT14 = "3.6.6";
+
+/**
+ * The OpenNext version to build a Next.js app with, from the `next` version
+ * in its `package.json`. OpenNext 4.3.0 supports `>=15.5.29 <16 || >=16.4.5`.
+ * @internal
+ */
+export function defaultOpenNextVersion(nextVersion: string | undefined) {
+  if (!nextVersion) return DEFAULT_OPEN_NEXT_VERSION;
+  if (isALtB(nextVersion, "15.0.0")) return DEFAULT_OPEN_NEXT_VERSION_NEXT14;
+  if (isALtB(nextVersion, "15.5.29")) return DEFAULT_OPEN_NEXT_VERSION_NEXT15;
+  if (isALtB(nextVersion, "16.0.0")) return DEFAULT_OPEN_NEXT_VERSION;
+  if (isALtB(nextVersion, "16.4.5")) return DEFAULT_OPEN_NEXT_VERSION_NEXT15;
+  return DEFAULT_OPEN_NEXT_VERSION;
+}
 
 type BaseFunction = {
   handler: string;
@@ -389,7 +406,7 @@ export interface NextjsArgs extends SsrSiteArgs {
    * The default OpenNext version is auto-detected based on your Next.js version and pinned to the version of SST you have.
    * :::
    *
-   * By default, SST auto-detects the Next.js version from your `package.json` and picks a compatible OpenNext version. For Next.js 15+, it uses `3.9.14`. For Next.js 14, it uses `3.6.6` since newer versions of OpenNext dropped Next.js 14 support. If set, this overrides the auto-detection.
+   * By default, SST auto-detects the Next.js version from your `package.json` and picks a compatible OpenNext version. For Next.js 15.5.29+ and 16.4.5+, it uses `4.3.0`. For older Next.js 15 and 16 versions, which OpenNext 4.3.0 doesn't support, it uses `3.9.14`. For Next.js 14, it uses `3.6.6` since newer versions of OpenNext dropped Next.js 14 support. If set, this overrides the auto-detection.
    *
    * You can [find the defaults in the source](https://github.com/sst-community/sst/blob/main/platform/src/components/aws/nextjs.ts#L16) under `DEFAULT_OPEN_NEXT_VERSION`.
    * OpenNext changed its package name from `open-next` to `@opennextjs/aws` in version `3.1.4`. SST will choose the correct one based on the version you provide.
@@ -587,11 +604,9 @@ export class Nextjs extends SsrSite {
           try {
             const pkgPath = path.join(sitePath ?? ".", "package.json");
             const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf-8"));
-            const nextVersion =
-              pkg.dependencies?.next ?? pkg.devDependencies?.next;
-            if (nextVersion && isALtB(nextVersion, "15.0.0")) {
-              return DEFAULT_OPEN_NEXT_VERSION_NEXT14;
-            }
+            return defaultOpenNextVersion(
+              pkg.dependencies?.next ?? pkg.devDependencies?.next,
+            );
           } catch {
             console.warn(`Failed to detect Next.js version. Using OpenNext v${DEFAULT_OPEN_NEXT_VERSION} as default.`);
           }
