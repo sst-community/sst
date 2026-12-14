@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -230,6 +232,74 @@ func TestABrokenJournalKeepsWhatItAcknowledged(t *testing.T) {
 	s.Close()
 	if err := s.Err(); err != nil {
 		t.Errorf("Err after a final save that went through: %v", err)
+	}
+}
+
+// orphan is a bucket that depends on one the state does not have.
+func orphan() apitype.ResourceV3 {
+	b := bucket(0)
+	b.Dependencies = append(b.Dependencies, bucket(9).URN)
+	return b
+}
+
+// A state that fails Pulumi's integrity check is written with the error
+// recorded in it, as Pulumi writes one, and then stops the update: the save
+// reports the error, and the journal takes no more entries.
+func TestAStateThatFailsTheIntegrityCheckStopsTheUpdate(t *testing.T) {
+	s, statePath := startOn(t)
+	path, lease := begin(t, s, "update")
+	code, body := call(t, s, "PATCH", path+"/journalentries", lease, creation(orphan()), false)
+	expect(t, "a bucket with a missing dependency", code, http.StatusNoContent, body)
+
+	err := s.Save()
+	if err == nil || !strings.Contains(err.Error(), "refers to missing dependency") {
+		t.Fatalf("saving a state with a missing dependency: %v", err)
+	}
+	if got := bucketIDs(t, statePath); !slices.Equal(got, []resource.ID{orphan().ID}) {
+		t.Errorf("buckets in the file: %v, want the one with the missing dependency", got)
+	}
+	record := readLatest(t, statePath).Latest.Metadata.IntegrityErrorMetadata
+	if record == nil || !strings.Contains(record.Error, "refers to missing dependency") ||
+		record.Version != strconv.Itoa(apitype.DeploymentSchemaVersionCurrent) || record.Command != strings.Join(os.Args, " ") {
+		t.Errorf("the integrity error recorded in the state: %+v", record)
+	}
+
+	second := bucket(1)
+	more := apitype.JournalEntries{Entries: []apitype.JournalEntry{
+		{Version: 2, Kind: apitype.JournalEntryKindBegin, SequenceID: 4, OperationID: 2,
+			Operation: &apitype.OperationV2{Resource: second, Type: apitype.OperationTypeCreating}},
+	}}
+	code, body = call(t, s, "PATCH", path+"/journalentries", lease, more, false)
+	expect(t, "a batch after the check failed", code, http.StatusInternalServerError, body)
+}
+
+// When the completion is what saves such a state, the completion fails.
+func TestACompletionThatSavesAStateThatFailsTheIntegrityCheckFails(t *testing.T) {
+	s, _ := startOn(t)
+	path, lease := begin(t, s, "update")
+	code, body := call(t, s, "PATCH", path+"/journalentries", lease, creation(orphan()), false)
+	expect(t, "a bucket with a missing dependency", code, http.StatusNoContent, body)
+	code, body = call(t, s, "POST", path+"/complete", lease, map[string]any{"status": "succeeded"}, false)
+	expect(t, "completing with a missing dependency", code, http.StatusInternalServerError, body)
+}
+
+// The record of an integrity error the state the update started from carries
+// is cleared by a save that passes the check, as Pulumi clears it.
+func TestASaveThatPassesTheIntegrityCheckClearsAnOldError(t *testing.T) {
+	s, statePath := startWith(t, apitype.DeploymentV3{
+		Resources: []apitype.ResourceV3{{URN: stackURN, Type: "pulumi:pulumi:Stack"}},
+		Metadata: apitype.SnapshotMetadataV1{IntegrityErrorMetadata: &apitype.SnapshotIntegrityErrorMetadataV1{
+			Version: "3", Command: "pulumi up", Error: "an error of an earlier update",
+		}},
+	})
+	path, lease := begin(t, s, "update")
+	code, body := call(t, s, "PATCH", path+"/journalentries", lease, creation(bucket(0)), false)
+	expect(t, "a bucket", code, http.StatusNoContent, body)
+	if err := s.Save(); err != nil {
+		t.Fatal(err)
+	}
+	if record := readLatest(t, statePath).Latest.Metadata.IntegrityErrorMetadata; record != nil {
+		t.Errorf("the state still records an integrity error: %+v", record)
 	}
 }
 

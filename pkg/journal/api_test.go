@@ -36,10 +36,17 @@ var program = map[string]any{
 // config, and starts a backend on it.
 func startOn(t *testing.T) (*Server, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "dev.json")
-	deployment, err := json.Marshal(apitype.DeploymentV3{
+	return startWith(t, apitype.DeploymentV3{
 		Resources: []apitype.ResourceV3{{URN: stackURN, Type: "pulumi:pulumi:Stack"}},
 	})
+}
+
+// startWith writes a checkpoint holding the given deployment, with some
+// config, and starts a backend on it.
+func startWith(t *testing.T, base apitype.DeploymentV3) (*Server, string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "dev.json")
+	deployment, err := json.Marshal(base)
 	if err != nil {
 		t.Fatal(err)
 	}

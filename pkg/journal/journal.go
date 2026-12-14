@@ -28,12 +28,17 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/pulumi/pulumi/pkg/v3/backend"
+	stacksnapshot "github.com/pulumi/pulumi/pkg/v3/resource/stack/snapshot"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
+	utilenv "github.com/pulumi/pulumi/sdk/v3/go/common/util/env"
 )
 
 // Options say which state the backend serves.
@@ -212,6 +217,9 @@ func (s *Server) save(final bool) (bool, error) {
 	if err != nil {
 		return false, s.fail(fmt.Errorf("rebuilding the state: %w", err))
 	}
+	// Checked outside the lock, as the state is encoded below: the check only
+	// reads what the deployment shares with the replayer.
+	invalid := verify(next)
 	built := time.Now()
 
 	// Encoding happens outside the lock, so Pulumi's next entries are not held
@@ -238,7 +246,37 @@ func (s *Server) save(final bool) (bool, error) {
 	s.log.Info("state saved",
 		"entries", entries, "new", since, "resources", next.resources, "bytes", s.buf.Len(),
 		"build", built.Sub(start), "encode", encoded.Sub(built), "write", written.Sub(encoded))
+	if invalid != nil {
+		// Pulumi fails the update at the step that broke the state. Here the
+		// journal fails, and refuses Pulumi's next batch.
+		return true, s.fail(fmt.Errorf("failed to verify snapshot: %w", invalid))
+	}
 	return true, nil
+}
+
+// verify checks the integrity of a state the journal rebuilt, as Pulumi checks
+// every state it writes (SnapshotJournaler.saveSnapshot in its backend
+// package), and records the result in the state the same way: the error, or
+// none, which clears a record carried over from the state the update started
+// from. As in Pulumi, the error is raised once the state is written. A whole
+// checkpoint is left as Pulumi sent it: Pulumi checked it before sending it.
+func verify(next snapshot) error {
+	deployment, ok := next.deployment.(*apitype.DeploymentV3)
+	if !ok {
+		return nil
+	}
+	err := stacksnapshot.VerifyIntegrity(deployment)
+	if err == nil {
+		deployment.Metadata.IntegrityErrorMetadata = nil
+		return nil
+	}
+	deployment.Metadata.IntegrityErrorMetadata = &apitype.SnapshotIntegrityErrorMetadataV1{
+		Version: strconv.Itoa(next.version),
+		Command: strings.Join(os.Args, " "),
+		Error:   err.Error(),
+		EnvVars: utilenv.ConfiguredVariables(),
+	}
+	return err
 }
 
 // reached is the state the journal has reached. Callers hold s.mu.
