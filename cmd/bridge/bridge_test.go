@@ -120,11 +120,12 @@ func TestAnswerTimeout(t *testing.T) {
 		want     time.Duration
 	}{
 		// the regression: a 30 minute invocation used to be failed after 15
-		{"a 30 minute invocation", now.Add(30 * time.Minute), 30 * time.Minute},
-		{"a 20 minute one", now.Add(20 * time.Minute), 20 * time.Minute},
-		{"a 3 second one", now.Add(3 * time.Second), 3 * time.Second},
+		{"a 30 minute invocation", now.Add(30 * time.Minute), 30*time.Minute + answerMargin},
+		{"a 20 minute one", now.Add(20 * time.Minute), 20*time.Minute + answerMargin},
+		// Lambda times it out first, as it always did for a short timeout
+		{"a 3 second one", now.Add(3 * time.Second), 3*time.Second + answerMargin},
 		{"no deadline", time.Time{}, 30 * time.Minute},
-		{"a deadline that's past", now.Add(-time.Second), 0},
+		{"a deadline that's past", now.Add(-time.Second), answerMargin},
 	} {
 		if got := answerTimeout(c.deadline, now); got != c.want {
 			t.Errorf("%s: answerTimeout = %v, want %v", c.name, got, c.want)

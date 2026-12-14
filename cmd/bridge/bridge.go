@@ -186,7 +186,11 @@ func run() error {
 			lastActive = time.Now().Round(0)
 			continue
 		}
+		// The bridge gives up at timeoutAt, counted from when the invocation was
+		// sent, or from sst dev's ping. It's a time and not a duration, so the
+		// logs and other messages that arrive in the meantime don't push it back.
 		timeout := pingTimeout
+		timeoutAt := time.Now().Add(timeout)
 
 	loop:
 		for {
@@ -240,11 +244,13 @@ func run() error {
 				}
 				if msg.Type == bridge.MessagePing {
 					if isPingFor(msg, writer.ID()) {
-						timeout = answerTimeout(deadline, time.Now())
+						now := time.Now()
+						timeout = answerTimeout(deadline, now)
+						timeoutAt = now.Add(timeout)
 					}
 					continue
 				}
-			case <-time.After(timeout):
+			case <-time.After(time.Until(timeoutAt)):
 				fmt.Println("timeout", requestID)
 				unavailable(requestID, event, "sst dev didn't answer within "+timeout.String()+" (worker: "+workerID+"). Check that `sst dev` is running for this stage.")
 				timedOut = true
@@ -273,14 +279,20 @@ func pingTimeoutOf(value string) time.Duration {
 // minutes for a function that isn't on Lambda Managed Instances.
 const longestInvocation = 30 * time.Minute
 
+// answerMargin is how long past Lambda's deadline the bridge waits, so that
+// Lambda, and not the bridge, times out an invocation that sst dev is running.
+const answerMargin = time.Second
+
 // answerTimeout is how long the bridge waits for sst dev's answer once sst dev
-// has pinged it: until Lambda's deadline for the invocation, or the longest an
-// invocation can run when it came without one.
+// has pinged it. sst dev is running the invocation then, so the bridge leaves
+// timing it out to Lambda, which says it timed out and after how long: it waits
+// until just past Lambda's deadline, or the longest an invocation can run when
+// it came without one.
 func answerTimeout(deadline time.Time, now time.Time) time.Duration {
 	if deadline.IsZero() {
 		return longestInvocation
 	}
-	return max(deadline.Sub(now), 0)
+	return max(deadline.Sub(now), 0) + answerMargin
 }
 
 // The error type of an invocation that failed because sst dev didn't run it.
@@ -477,8 +489,8 @@ func waitForSubscription(ctx context.Context, conn bridge.Connection, client *br
 // isPingFor says whether a ping is for the invocation sent as the message with
 // nextID. sst dev pings while its worker runs the invocation, so a ping can
 // arrive after the reply, and be read while the bridge waits on its next
-// invocation. Taken for that one's, it would wait 15 minutes for a sst dev that
-// isn't there.
+// invocation. Taken for that one's, it would wait until that invocation's
+// deadline, up to 30 minutes, for a sst dev that isn't there.
 func isPingFor(msg bridge.Message, nextID string) bool {
 	return msg.Type == bridge.MessagePing && msg.ID == nextID
 }
