@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -227,6 +228,34 @@ func TestUpdateCallsTakeTheLeaseTokenOnly(t *testing.T) {
 	}
 	code, body := call(t, s, "PATCH", path+"/journalentries", lease, apitype.JournalEntries{}, false)
 	expect(t, "journalentries with the lease token", code, http.StatusNoContent, body)
+}
+
+// An update call learns nothing until it shows the update's lease token:
+// another stack, an update that does not exist, and a missing or wrong token
+// all get the same 401.
+func TestUpdateCallsWithoutTheLeaseLearnNothing(t *testing.T) {
+	s, _ := startOn(t)
+	update, lease := begin(t, s, "update")
+	id := update[strings.LastIndex(update, "/")+1:]
+	paths := map[string]string{
+		"another stack":                 "/api/stacks/organization/bench/prod/update/" + id,
+		"another app":                   "/api/stacks/organization/other/dev/update/" + id,
+		"an update that does not exist": stackPath + "/update/00000000-0000-0000-0000-000000000000",
+		"the update":                    update,
+	}
+	for what, path := range paths {
+		for _, auth := range []string{"", "update-token wrong", lease} {
+			if what == "the update" && auth == lease {
+				continue
+			}
+			code, body := call(t, s, "POST", path+"/renew_lease", auth, map[string]any{"token": "", "duration": 60}, false)
+			var response apitype.ErrorResponse
+			decodeInto(t, body, &response)
+			if code != http.StatusUnauthorized || response.Message != "Unauthorized" {
+				t.Errorf("renewing %s with %q: %d %s, want 401 Unauthorized", what, auth, code, body)
+			}
+		}
+	}
 }
 
 func TestResponsesCarryTheRequiredMembers(t *testing.T) {

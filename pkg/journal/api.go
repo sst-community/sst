@@ -118,20 +118,21 @@ func (s *Server) userCall(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // updateCall serves a call about one update of the served stack, made with
-// that update's lease token.
+// that update's lease token. Until the token is checked the call learns
+// nothing: another stack, an update that does not exist, and a missing or
+// wrong token all get the same 401.
 func (s *Server) updateCall(next func(http.ResponseWriter, *http.Request, *update)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !s.sameStack(w, r) {
-			return
+		var u *update
+		if s.served(r) {
+			u = s.findUpdate(r)
 		}
-		u := s.findUpdate(r)
-		if u == nil {
-			s.error(w, http.StatusNotFound, "Update not found")
-			return
+		lease := ""
+		if u != nil {
+			s.mu.Lock()
+			lease = u.lease
+			s.mu.Unlock()
 		}
-		s.mu.Lock()
-		lease := u.lease
-		s.mu.Unlock()
 		if lease == "" || !credentials(r, "update-token", lease) {
 			s.unauthorized(w, r)
 			return
@@ -203,10 +204,15 @@ func (s *Server) projectExists(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// served reports whether a call names the stack being served.
+func (s *Server) served(r *http.Request) bool {
+	return r.PathValue("org") == s.opts.Org && r.PathValue("project") == s.opts.Project &&
+		r.PathValue("stack") == s.opts.Stack
+}
+
 // sameStack answers 404 for any stack but the one being served.
 func (s *Server) sameStack(w http.ResponseWriter, r *http.Request) bool {
-	if r.PathValue("org") == s.opts.Org && r.PathValue("project") == s.opts.Project &&
-		r.PathValue("stack") == s.opts.Stack {
+	if s.served(r) {
 		return true
 	}
 	s.error(w, http.StatusNotFound, "Stack not found")
