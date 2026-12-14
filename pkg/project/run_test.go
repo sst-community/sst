@@ -3,6 +3,7 @@ package project
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -104,5 +105,36 @@ func TestPushPartialsWhenInterrupted(t *testing.T) {
 	case <-returned:
 	case <-time.After(2 * time.Second):
 		t.Fatal("the pushes didn't stop")
+	}
+}
+
+// Pulumi checks the state's integrity again when it completes an update, after
+// the summary: a state that fails it fails Pulumi with no error in the events,
+// only in what Pulumi printed.
+func TestACorruptedStateIsAnErrorOfTheRun(t *testing.T) {
+	stderr := "Logging in using access token from PULUMI_ACCESS_TOKEN\n" +
+		"error: failed to complete update: [500] failed to verify snapshot: snapshot integrity error: " +
+		"resource urn:pulumi:dev::app::random:index/randomId:RandomId::A refers to missing dependency\n"
+	step := Error{URN: "urn:pulumi:dev::app::random:index/randomId:RandomId::A", Message: "post-step event returned an error"}
+	corrupted := stateCorrupted()
+	cases := []struct {
+		name   string
+		errors []Error
+		stderr string
+		want   []Error
+	}{
+		{"with no other error", []Error{}, stderr, []Error{corrupted}},
+		{"after the steps' errors", []Error{step}, stderr, []Error{step, corrupted}},
+		{"already in the errors", []Error{corrupted}, stderr, []Error{corrupted}},
+		{"for another failure", []Error{}, "error: update failed\n", []Error{}},
+	}
+	for _, c := range cases {
+		got := withCorruptedState(c.errors, c.stderr)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: got %+v, want %+v", c.name, got, c.want)
+		}
+	}
+	if corrupted.Message != "Your app state is corrupted." || len(corrupted.Help) != 2 || !strings.Contains(corrupted.Help[0], "sst state repair") {
+		t.Errorf("the error isn't the one SST gives a corrupted state: %+v", corrupted)
 	}
 }

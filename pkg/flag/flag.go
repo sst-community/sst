@@ -65,6 +65,11 @@ var SST_DEV_INVOCATION_LOGS_TOTAL = os.Getenv("SST_DEV_INVOCATION_LOGS_TOTAL")
 // over HTTPS only, not over its AppSync WebSocket.
 var SST_DEV_HTTP_PUBLISH = isTrue("SST_DEV_HTTP_PUBLISH")
 
+// SST_PULUMI_JOURNALING has Pulumi journal each step to a backend SST serves
+// on 127.0.0.1, instead of rewriting the whole state file after each one, for
+// deploy, refresh and remove.
+var SST_PULUMI_JOURNALING = isTrue("SST_PULUMI_JOURNALING")
+
 var SST_NO_BUN = isTrue("NO_BUN") || isTrue("SST_NO_BUN")
 
 func isTrue(name string) bool {
