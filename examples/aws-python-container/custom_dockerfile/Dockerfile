@@ -1,4 +1,4 @@
-# The python version to use is supplied as an arg from SST
+# The Python of the base image. Keep it the same as the function's runtime.
 ARG PYTHON_VERSION=3.11
 
 # Use an official AWS Lambda base image for Python
