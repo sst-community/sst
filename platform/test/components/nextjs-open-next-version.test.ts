@@ -39,11 +39,20 @@ describe("defaultOpenNextVersion", () => {
     // A prerelease of a major compares as that major.
     ["15.0.0-rc.1", "3.9.14"],
     ["16.0.0-canary.3", "3.9.14"],
+    // A range compares by its lowest version; build metadata is ignored.
+    [">=15.0.0", "3.9.14"],
+    [">=16.4.5", "4.3.0"],
+    ["16.4.4+build.1", "3.9.14"],
+    ["16.4.5+build.1", "4.3.0"],
+    // A version that can't be read keeps the OpenNext it built with before.
+    ["workspace:*", "3.9.14"],
+    ["catalog:", "3.9.14"],
+    ["16", "3.9.14"],
   ])("next %s builds with OpenNext %s", (next, expected) => {
     expect(defaultOpenNextVersion(next)).toBe(expected);
   });
 
-  it("uses the latest OpenNext when the Next.js version is unknown", () => {
-    expect(defaultOpenNextVersion(undefined)).toBe("4.3.0");
+  it("keeps OpenNext 3.9.14 when the Next.js version is unknown", () => {
+    expect(defaultOpenNextVersion(undefined)).toBe("3.9.14");
   });
 });

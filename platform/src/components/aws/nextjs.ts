@@ -15,7 +15,8 @@ import { transform, Transform } from "../component.js";
 
 const DEFAULT_OPEN_NEXT_VERSION = "4.3.0";
 // The last OpenNext version that supports the Next.js 15 and 16 versions
-// below DEFAULT_OPEN_NEXT_VERSION's peer range.
+// below DEFAULT_OPEN_NEXT_VERSION's peer range. Also used when the Next.js
+// version can't be read, as it was the default before.
 const DEFAULT_OPEN_NEXT_VERSION_NEXT15 = "3.9.14";
 const DEFAULT_OPEN_NEXT_VERSION_NEXT14 = "3.6.6";
 
@@ -25,13 +26,16 @@ const DEFAULT_OPEN_NEXT_VERSION_NEXT14 = "3.6.6";
  * @internal
  */
 export function defaultOpenNextVersion(nextVersion: string | undefined) {
-  if (!nextVersion) return DEFAULT_OPEN_NEXT_VERSION;
-  // Compare a prerelease (`16.4.5-canary.0`) by its version, but keep it
-  // below OpenNext 4.3.0's peer range, which excludes it, as semver does.
-  const prerelease = nextVersion.match(/^[^\d]?(\d+\.\d+\.\d+)-/)?.[1];
-  const version = prerelease ?? nextVersion;
+  if (nextVersion === "latest") return DEFAULT_OPEN_NEXT_VERSION;
+  // A range (`^16.5.0`, `>=15.0.0`) compares by its lowest version. A spec
+  // with no version in it (`workspace:*`, `catalog:`) keeps the old default.
+  const match = nextVersion?.match(/^[\^~>=v\s]*(\d+\.\d+\.\d+)(-)?/);
+  if (!match) return DEFAULT_OPEN_NEXT_VERSION_NEXT15;
+  const [, version, prerelease] = match;
+  // A prerelease (`16.4.5-canary.0`) is outside 4.3.0's peer range, as semver
+  // puts it before its version.
   const belowPeerRange = (min: string) =>
-    isALtB(version, min) || prerelease === min;
+    isALtB(version, min) || (!!prerelease && version === min);
   if (isALtB(version, "15.0.0")) return DEFAULT_OPEN_NEXT_VERSION_NEXT14;
   if (belowPeerRange("15.5.29")) return DEFAULT_OPEN_NEXT_VERSION_NEXT15;
   if (isALtB(version, "16.0.0")) return DEFAULT_OPEN_NEXT_VERSION;
@@ -412,7 +416,7 @@ export interface NextjsArgs extends SsrSiteArgs {
    * The default OpenNext version is auto-detected based on your Next.js version and pinned to the version of SST you have.
    * :::
    *
-   * By default, SST auto-detects the Next.js version from your `package.json` and picks a compatible OpenNext version. For Next.js 15.5.29 to 15.x, and 16.4.5 and later, it uses `4.3.0`. For older Next.js 15 and 16 versions, which OpenNext 4.3.0 doesn't support, it uses `3.9.14`. For Next.js 14, it uses `3.6.6` since newer versions of OpenNext dropped Next.js 14 support. If set, this overrides the auto-detection.
+   * By default, SST auto-detects the Next.js version from your `package.json` and picks a compatible OpenNext version. For Next.js 15.5.29 to 15.x.x, and 16.4.5 and later, it uses `4.3.0`. For older Next.js 15 and 16 versions and their prereleases, which OpenNext 4.3.0 doesn't support, it uses `3.9.14`, as it does when it can't read the Next.js version (for example `workspace:*`). A range is read as its lowest version. For Next.js 14, it uses `3.6.6` since newer versions of OpenNext dropped Next.js 14 support. If set, this overrides the auto-detection.
    *
    * You can [find the defaults in the source](https://github.com/sst-community/sst/blob/main/platform/src/components/aws/nextjs.ts#L16) under `DEFAULT_OPEN_NEXT_VERSION`.
    * OpenNext changed its package name from `open-next` to `@opennextjs/aws` in version `3.1.4`. SST will choose the correct one based on the version you provide.
@@ -614,9 +618,9 @@ export class Nextjs extends SsrSite {
               pkg.dependencies?.next ?? pkg.devDependencies?.next,
             );
           } catch {
-            console.warn(`Failed to detect Next.js version. Using OpenNext v${DEFAULT_OPEN_NEXT_VERSION} as default.`);
+            console.warn(`Failed to detect Next.js version. Using OpenNext v${DEFAULT_OPEN_NEXT_VERSION_NEXT15} as default.`);
           }
-          return DEFAULT_OPEN_NEXT_VERSION;
+          return DEFAULT_OPEN_NEXT_VERSION_NEXT15;
         }
 
         const version = openNextVersion ?? detectDefaultOpenNextVersion();
