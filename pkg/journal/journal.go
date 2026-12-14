@@ -141,6 +141,9 @@ func Start(opts Options) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	// No ReadHeaderTimeout: its deadline starts when a connection is accepted,
+	// before any byte arrives, and the same timeout in pkg/server hung up on
+	// real calls in large deploys (#377). Close closes a stalled connection.
 	s.srv = &http.Server{Handler: s.routes()}
 	go func() {
 		if err := s.srv.Serve(s.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -334,6 +337,11 @@ func (s *Server) close() {
 	defer cancel()
 	if err := s.srv.Shutdown(ctx); err != nil {
 		s.log.Warn("stopping the backend", "err", err)
+		// Shutdown leaves open the connections it waited for in vain, such as
+		// one stalled in its headers.
+		if err := s.srv.Close(); err != nil {
+			s.log.Warn("closing the backend's connections", "err", err)
+		}
 	}
 	if err := s.flush(); err != nil {
 		s.log.Error("saving the state on close", "err", err)

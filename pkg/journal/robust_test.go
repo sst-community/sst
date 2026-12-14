@@ -3,6 +3,8 @@ package journal
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -300,6 +302,30 @@ func TestASaveThatPassesTheIntegrityCheckClearsAnOldError(t *testing.T) {
 	}
 	if record := readLatest(t, statePath).Latest.Metadata.IntegrityErrorMetadata; record != nil {
 		t.Errorf("the state still records an integrity error: %+v", record)
+	}
+}
+
+// A connection that never finishes its headers does not outlive the backend:
+// Close closes it.
+func TestAStalledConnectionIsClosed(t *testing.T) {
+	s, _ := startOn(t)
+	conn, err := net.Dial("tcp", s.ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Write([]byte("POST /api/user HTTP/1.1\r\nHost: backend\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	// Read by the server, the connection is active: Shutdown waits for it.
+	time.Sleep(200 * time.Millisecond)
+	s.Close()
+
+	if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(make([]byte, 1)); errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Error("the connection is still open after Close")
 	}
 }
 
