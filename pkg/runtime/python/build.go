@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -218,11 +219,36 @@ func ensureDockerfile(input *runtime.BuildInput, projectInfo *projectInfo) error
 	}
 
 	defaultDockerfile := filepath.Join(input.Platform(), "dist", "dockerfiles", "python.Dockerfile")
-	if _, err := os.Stat(defaultDockerfile); err != nil {
+	content, err := os.ReadFile(defaultDockerfile)
+	if err != nil {
 		return fmt.Errorf("default Python Dockerfile not found at %s: %w", defaultDockerfile, err)
 	}
+	// 0666, as copyFile creates the other Dockerfiles: COPY . copies this one
+	// into the image too, so its mode is part of the image
+	return os.WriteFile(outputDockerfile, withPythonVersion(content, input.Runtime), 0666)
+}
 
-	return copyFile(defaultDockerfile, outputDockerfile)
+// The line of the default Dockerfile that sets the Python of its base image,
+// and the version a Python runtime names, as 3.13 in python3.13.
+var (
+	pythonVersionArg     = regexp.MustCompile(`(?m)^ARG PYTHON_VERSION=.*$`)
+	pythonRuntimeVersion = regexp.MustCompile(`^python(3\.[0-9]+)$`)
+)
+
+// withPythonVersion sets the default Dockerfile's base image to the Python of
+// the function's runtime, as `python3.13` builds on `lambda/python:3.13`. It
+// used to build on 3.11 for every runtime, so a runtime before 3.12, or one
+// that isn't Python, keeps 3.11, and a function that ran on 3.11 still does. A
+// custom Dockerfile is never changed.
+func withPythonVersion(dockerfile []byte, runtime string) []byte {
+	match := pythonRuntimeVersion.FindStringSubmatch(runtime)
+	if match == nil {
+		return dockerfile
+	}
+	if minor, _ := strconv.Atoi(strings.TrimPrefix(match[1], "3.")); minor < 12 {
+		return dockerfile
+	}
+	return pythonVersionArg.ReplaceAll(dockerfile, []byte("ARG PYTHON_VERSION="+match[1]))
 }
 
 // adjustHandlerPath adjusts the handler path for the artifact structure.
