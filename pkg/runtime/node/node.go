@@ -416,6 +416,22 @@ func (r *Runtime) ValidateHandler(input *runtime.BuildInput) error {
 	return nil
 }
 
+// Install installs nodejs.install packages into a prebuilt bundle. A source-built function
+// installs them inside Build; a prebuilt bundle (Bundle set) never reaches Build, so this
+// runs the same install for it.
+func (r *Runtime) Install(ctx context.Context, input *runtime.BuildInput) error {
+	var properties NodeProperties
+	json.Unmarshal(input.Properties, &properties)
+	if len(properties.Install) == 0 {
+		return nil
+	}
+	bundle := input.Bundle
+	if !filepath.IsAbs(bundle) {
+		bundle = filepath.Join(path.ResolveRootDir(input.CfgPath), bundle)
+	}
+	return installNodeModules(bundle, path.ResolveRootDir(input.CfgPath), resolveInstallPackages(properties.Install), properties)
+}
+
 func (r *Runtime) ShouldRebuild(functionID string, file string) bool {
 	r.contextsLock.Lock()
 	defer r.contextsLock.Unlock()

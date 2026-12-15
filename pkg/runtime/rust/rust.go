@@ -195,6 +195,8 @@ func (r *Runtime) ValidateHandler(input *runtime.BuildInput) error {
 	return nil
 }
 
+func (r *Runtime) Install(ctx context.Context, input *runtime.BuildInput) error { return nil }
+
 func (r *Runtime) ShouldRebuild(functionID string, file string) bool {
 	// copied from go
 	if !strings.HasSuffix(file, ".rs") {

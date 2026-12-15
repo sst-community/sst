@@ -263,6 +263,8 @@ func (c *Commands) ValidateHandler(input *BuildInput) error { return nil }
 
 // ShouldRebuild is whether the file is one the function's settings watch, and
 // not in its output.
+func (c *Commands) Install(ctx context.Context, input *BuildInput) error { return nil }
+
 func (c *Commands) ShouldRebuild(functionID string, file string) bool {
 	c.mu.Lock()
 	function, ok := c.functions[functionID]

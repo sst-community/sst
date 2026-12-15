@@ -51,6 +51,9 @@ type Runtime interface {
 	// fail at deploy instead of at first invocation. It must be no stricter than
 	// Build: it should reject only a handler that Build would also reject.
 	ValidateHandler(input *BuildInput) error
+	// Install installs a runtime's extra packages (for example nodejs.install) into a
+	// prebuilt bundle, which Build doesn't run for. A no-op for runtimes that have none.
+	Install(ctx context.Context, input *BuildInput) error
 }
 
 type Worker interface {
@@ -209,6 +212,12 @@ func (c *Collection) Build(ctx context.Context, input *BuildInput) (*BuildOutput
 		result = &BuildOutput{
 			Handler: input.Handler,
 			Errors:  []string{},
+		}
+		// a prebuilt bundle skips Build, so install any extra packages here
+		if rt, ok := c.forBuild(input); ok {
+			if err := rt.Install(ctx, input); err != nil {
+				return nil, err
+			}
 		}
 		// it's run by its commands, if it has them, or by its runtime setting
 		c.mu.Lock()

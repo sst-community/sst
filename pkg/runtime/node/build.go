@@ -280,50 +280,8 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 			}
 		}
 
-		if len(installPackages) > 0 {
-			log.Info("installing", "packages", installPackages)
-			src, err := fs.FindUp(filepath.Dir(file), "package.json")
-			if err != nil {
-				return nil, err
-			}
-			file, err := os.Open(src)
-			if err != nil {
-				return nil, err
-			}
-			defer file.Close()
-			var parsed js.PackageJson
-			err = json.NewDecoder(file).Decode(&parsed)
-			if err != nil {
-				return nil, err
-			}
-			dependencies := map[string]string{}
-			for _, pkg := range installPackages {
-				version, err := resolveInstallVersion(pkg, properties.Install, filepath.Dir(src), parsed)
-				if err != nil {
-					return nil, err
-				}
-				dependencies[pkg] = version
-			}
-			outPkg := filepath.Join(input.Out(), "package.json")
-			outFile, err := os.Create(outPkg)
-			if err != nil {
-				return nil, err
-			}
-			json.NewEncoder(outFile).Encode(map[string]interface{}{
-				"dependencies": dependencies,
-			})
-			outFile.Close()
-
-			cmd := npmInstallArgs(properties.Architecture, installPackages)
-			proc := process.Command("npm", cmd...)
-			proc.Dir = input.Out()
-			log.Info("running npm", "cmd", cmd)
-			output, err := proc.CombinedOutput()
-			slog.Info("npm output", "output", string(output))
-			if err != nil {
-				return nil, fmt.Errorf("failed to run npm install: %w", err)
-			}
-			log.Info("done installing", "packages", installPackages)
+		if err := installNodeModules(input.Out(), filepath.Dir(file), installPackages, properties); err != nil {
+			return nil, err
 		}
 	}
 
@@ -349,6 +307,62 @@ type bunPackageJSON struct {
 type bunWorkspaces struct {
 	Catalog  map[string]string            `json:"catalog"`
 	Catalogs map[string]map[string]string `json:"catalogs"`
+}
+
+// installNodeModules runs npm install for the given packages into out, resolving each
+// package's version from the package.json at or above projectDir. It is used for both a
+// source-built bundle and a prebuilt bundle (where esbuild never runs, so the install that
+// lives alongside the esbuild step must be run separately).
+func installNodeModules(out string, projectDir string, installPackages []string, properties NodeProperties) error {
+	if len(installPackages) == 0 {
+		return nil
+	}
+	slog.Info("installing", "packages", installPackages)
+	pkgPath, err := fs.FindUp(projectDir, "package.json")
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(pkgPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var parsed js.PackageJson
+	if err := json.NewDecoder(f).Decode(&parsed); err != nil {
+		return err
+	}
+	dependencies := map[string]string{}
+	for _, pkg := range installPackages {
+		version, err := resolveInstallVersion(pkg, properties.Install, filepath.Dir(pkgPath), parsed)
+		if err != nil {
+			return err
+		}
+		dependencies[pkg] = version
+	}
+	outPkg := filepath.Join(out, "package.json")
+	outFile, err := os.Create(outPkg)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(outFile).Encode(map[string]interface{}{
+		"dependencies": dependencies,
+	}); err != nil {
+		outFile.Close()
+		return err
+	}
+	outFile.Close()
+
+	cmd := npmInstallArgs(properties.Architecture, installPackages)
+	proc := process.Command("npm", cmd...)
+	proc.Dir = out
+	slog.Info("running npm", "cmd", cmd)
+	output, err := proc.CombinedOutput()
+	slog.Info("npm output", "output", string(output))
+	if err != nil {
+		return fmt.Errorf("failed to run npm install: %w", err)
+	}
+	slog.Info("done installing", "packages", installPackages)
+	return nil
 }
 
 func resolveInstallPackages(install map[string]string) []string {

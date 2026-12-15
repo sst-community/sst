@@ -33,6 +33,9 @@ func (m *mockRuntime) ShouldRebuild(functionID string, path string) bool {
 func (m *mockRuntime) ValidateHandler(input *runtime.BuildInput) error {
 	return nil
 }
+func (m *mockRuntime) Install(ctx context.Context, input *runtime.BuildInput) error {
+	return nil
+}
 
 // outputRuntime returns a build output, like a real runtime does
 type outputRuntime struct{ mockRuntime }
@@ -127,6 +130,47 @@ func TestCollectionBuildBundleChecksAsItsBuilder(t *testing.T) {
 	commands.Dev.Command = "node index.mjs"
 	_, err = collection.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Own", Bundle: "./dist", Handler: "index.handler", Runtime: "nodejs24.x", Commands: commands})
 	assert.NoError(t, err)
+}
+
+// recordingRuntime records whether Install ran, so a test can assert the prebuilt-bundle
+// path installs a runtime's extra packages (nodejs.install) where Build would have.
+type recordingRuntime struct {
+	outputRuntime
+	installed bool
+}
+
+func (m *recordingRuntime) Install(ctx context.Context, input *runtime.BuildInput) error {
+	m.installed = true
+	return nil
+}
+
+func TestCollectionBuildBundleInstalls(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "sst.config.ts")
+	newRecorder := func() *recordingRuntime {
+		return &recordingRuntime{
+			outputRuntime: outputRuntime{
+				mockRuntime: mockRuntime{matchFn: func(r string) bool { return r == "nodejs24.x" }},
+			},
+		}
+	}
+
+	t.Run("prebuilt bundle installs", func(t *testing.T) {
+		rr := newRecorder()
+		c := runtime.NewCollection(cfgPath, rr)
+
+		_, err := c.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Api", Bundle: "./dist", Handler: "index.handler", Runtime: "nodejs24.x"})
+		require.NoError(t, err)
+		assert.True(t, rr.installed, "Install should run for a prebuilt bundle")
+	})
+
+	t.Run("source build does not install separately", func(t *testing.T) {
+		rr := newRecorder()
+		c := runtime.NewCollection(cfgPath, rr)
+
+		_, err := c.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Api", Handler: "index.handler", Runtime: "nodejs24.x"})
+		require.NoError(t, err)
+		assert.False(t, rr.installed, "Install should not run for a source build; Build handles it")
+	})
 }
 
 func TestCollectionRuntime(t *testing.T) {
