@@ -31,7 +31,8 @@ func seconds(d time.Duration) string {
 	return fmt.Sprintf("%.2fs", d.Seconds())
 }
 
-// kilobytes keeps the size precise enough to see a save change it.
+// kilobytes keeps the size precise enough to see a save change it. It rounds
+// to the nearest KB, so 1,023 bytes are 1 KB and 511 are 0.
 func kilobytes(n int) string {
 	kb := (n + 512) / 1024
 	digits := fmt.Sprint(kb)
