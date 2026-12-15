@@ -1581,6 +1581,7 @@ async function handler(event) {
                   ...(layers ?? []),
                 ]),
                 url: {
+                  cors: false,
                   authorization: protection.apply((p) =>
                     p.mode === "oac" || p.mode === "oac-with-edge-signing"
                       ? "iam"
