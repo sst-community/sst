@@ -19,6 +19,10 @@ import (
 // With "ec2", it deletes the VPC's NAT gateways that hold the addresses. With
 // "managed", it takes the addresses off the VPC's NAT instances. It changes
 // nothing when the addresses are free or already on the right kind of NAT.
+//
+// It runs with the stage's AWS credentials, in the VPC's region. When it can't
+// look the addresses up, as for a VPC in another account, it leaves them as
+// they are and the deploy goes on as it did before.
 type NatAddressRelease struct {
 	*AwsResource
 }
@@ -104,7 +108,8 @@ func (r *NatAddressRelease) release(input *NatAddressReleaseInputs) error {
 
 	addresses, err := r.addresses(client, input.AllocationIds)
 	if err != nil {
-		return err
+		slog.Warn("couldn't look up the nat addresses, leaving them as they are", "vpc", input.VpcId, "err", err)
+		return nil
 	}
 	held := false
 	for _, a := range addresses {
@@ -118,7 +123,8 @@ func (r *NatAddressRelease) release(input *NatAddressReleaseInputs) error {
 
 	holders, err := r.holders(client, input.VpcId)
 	if err != nil {
-		return err
+		slog.Warn("couldn't look up the vpc's nat, leaving its addresses as they are", "vpc", input.VpcId, "err", err)
+		return nil
 	}
 	gateways, associations := natAddressesToRelease(input.NatType, addresses, holders)
 	if len(gateways) == 0 && len(associations) == 0 {
