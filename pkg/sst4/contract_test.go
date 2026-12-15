@@ -395,6 +395,7 @@ func TestRegisterRPC(t *testing.T) {
 		"Resource.Aws.KvKeys",
 		"Resource.Aws.KvRoutesUpdate",
 		"Resource.Aws.MicrovmImagePrune",
+		"Resource.Aws.NatAddressRelease",
 		"Resource.Aws.OriginAccessIdentity",
 		"Resource.Aws.OriginAccessControl",
 		"Resource.Aws.RdsRoleLookup",

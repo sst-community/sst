@@ -37,6 +37,7 @@ func registerRPC(ctx context.Context, p *project.Project, r *rpc.Server) {
 	r.RegisterName("Resource.Aws.KvKeys", &resource.KvKeys{AwsResource: shared})
 	r.RegisterName("Resource.Aws.KvRoutesUpdate", &resource.KvRoutesUpdate{AwsResource: shared})
 	r.RegisterName("Resource.Aws.MicrovmImagePrune", &resource.MicrovmImagePrune{AwsResource: shared})
+	r.RegisterName("Resource.Aws.NatAddressRelease", &resource.NatAddressRelease{AwsResource: shared})
 	r.RegisterName("Resource.Aws.OriginAccessIdentity", &OriginAccessIdentity{awsResource})
 	r.RegisterName("Resource.Aws.OriginAccessControl", &OriginAccessControl{awsResource})
 	r.RegisterName("Resource.Aws.RdsRoleLookup", &RdsRoleLookup{awsResource})

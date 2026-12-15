@@ -73,6 +73,7 @@ var ownResources = map[string]string{
 	"sst:aws:DistributionDeploymentWaiter": "a wait for the CDN to deploy, with nothing in the cloud",
 	"sst:aws:RdsRoleLookup":                "a wait for the role RDS gives a proxy, which is there now: nothing in the cloud",
 	"sst:aws:MicrovmImagePrune":            "the deletion of a MicroVM image's old versions after each build, with nothing in the cloud: nothing deletes them after the eject, and an image keeps up to 50",
+	"sst:aws:NatAddressRelease":            "the release of a VPC's NAT Elastic IPs from its old NAT when its `nat` switches, with nothing in the cloud",
 	"sst:cloudflare:DnsRecord":             "a DNS record, like the CAA record a certificate needs, which stays: SST's never deletes one",
 	"sst:cloudflare:WorkerPlacement":       "where the Worker runs, which stays until its script is next uploaded, and is Cloudflare's default after that: Pulumi's Cloudflare provider can't set it",
 	"sst:vercel:DnsRecord":                 "a DNS record, like the CAA record a certificate needs, which stays: SST's never deletes one",

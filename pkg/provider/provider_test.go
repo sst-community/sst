@@ -324,6 +324,7 @@ func TestResources(t *testing.T) {
 		"sst:aws:DistributionDeploymentWaiter": &sstresource.DistributionDeploymentWaiter{},
 		"sst:aws:FunctionEnvironmentUpdate":    &sstresource.FunctionEnvironmentUpdate{},
 		"sst:aws:MicrovmImagePrune":            &sstresource.MicrovmImagePrune{},
+		"sst:aws:NatAddressRelease":            &sstresource.NatAddressRelease{},
 		"sst:aws:OriginAccessControl":          &sstresource.OriginAccessControl{},
 		"sst:aws:RdsRoleLookup":                &sstresource.RdsRoleLookup{},
 		"sst:cloudflare:DnsRecord":             &sstresource.CloudflareDnsRecord{},

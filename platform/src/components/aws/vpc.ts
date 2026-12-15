@@ -11,6 +11,7 @@ import {
   ec2,
   getAvailabilityZonesOutput,
   getPartitionOutput,
+  getRegionOutput,
   iam,
   route53,
   servicediscovery,
@@ -21,6 +22,7 @@ import { Link } from "../link";
 import { VisibleError } from "../error";
 import { PrivateKey } from "@pulumi/tls";
 import { rootStackResource } from "@pulumi/pulumi";
+import { NatAddressRelease } from "./providers/nat-address-release";
 
 export type { VpcArgs as VpcV1Args } from "./vpc-v1";
 
@@ -1036,10 +1038,29 @@ export class Vpc extends Component implements Link.Linkable {
       });
     }
 
+    // When `nat` switches between "managed" and "ec2", the new NAT takes the
+    // same Elastic IPs. AWS doesn't give an address to one while the other
+    // holds it, and Pulumi deletes the old NAT only at the end of the deploy,
+    // so this frees them first.
+    function releaseNatAddresses(type: "managed" | "ec2") {
+      return new NatAddressRelease(
+        `${name}NatAddressRelease`,
+        {
+          vpcId: vpc.id,
+          allocationIds: elasticIps.apply((eips) => eips.map((eip) => eip.id)),
+          natType: type,
+          region: getRegionOutput(undefined, { parent: self }).region,
+        },
+        { parent: self },
+      );
+    }
+
     function createNatGateways() {
       return all([nat, publicSubnets, elasticIps]).apply(
         ([nat, subnets, elasticIps]) => {
           if (nat?.type !== "managed") return [];
+
+          const release = releaseNatAddresses("managed");
 
           return subnets.map(
             (subnet, i) =>
@@ -1051,7 +1072,7 @@ export class Vpc extends Component implements Link.Linkable {
                     subnetId: subnet.id,
                     allocationId: elasticIps[i]?.id ?? nat.ip![i],
                   },
-                  { parent: self },
+                  { parent: self, dependsOn: [release] },
                 ),
               ),
           );
@@ -1154,6 +1175,8 @@ export class Vpc extends Component implements Link.Linkable {
             { parent: self },
           ).id;
 
+        const release = releaseNatAddresses("ec2");
+
         return all([zones, publicSubnets, elasticIps, keyPair, bastion, natSecurityGroup]).apply(
           ([zones, publicSubnets, elasticIps, keyPair, bastion, natSecurityGroup]) => ({
             natInstances: zones.map((_, i) => {
@@ -1190,6 +1213,7 @@ export class Vpc extends Component implements Link.Linkable {
                 {
                   parent: self,
                   aliases: [{ parent: rootStackResource }],
+                  dependsOn: [release],
                 },
               );
 

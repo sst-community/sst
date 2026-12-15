@@ -70,6 +70,11 @@ func resources(load func() (aws.Config, error), cloudflare func() (*cf.API, erro
 				return &sstresource.MicrovmImagePrune{AwsResource: onAws(ctx)}
 			},
 		},
+		"sst:aws:NatAddressRelease": typed[sstresource.NatAddressReleaseInputs, sstresource.NatAddressReleaseOutputs]{
+			open: func(ctx context.Context) implementation[sstresource.NatAddressReleaseInputs, sstresource.NatAddressReleaseOutputs] {
+				return &sstresource.NatAddressRelease{AwsResource: onAws(ctx)}
+			},
+		},
 		"sst:aws:OriginAccessControl": typed[sstresource.OriginAccessControlInputs, sstresource.OriginAccessControlOutputs]{
 			open: func(ctx context.Context) implementation[sstresource.OriginAccessControlInputs, sstresource.OriginAccessControlOutputs] {
 				return &sstresource.OriginAccessControl{AwsResource: onAws(ctx)}
@@ -118,6 +123,7 @@ var (
 	_ updater[sstresource.DistributionDeploymentWaiterInputs, sstresource.DistributionDeploymentWaiterOutputs] = (*sstresource.DistributionDeploymentWaiter)(nil)
 	_ updater[sstresource.FunctionEnvironmentUpdateInputs, sstresource.FunctionEnvironmentUpdateOutputs]       = (*sstresource.FunctionEnvironmentUpdate)(nil)
 	_ updater[sstresource.MicrovmImagePruneInputs, sstresource.MicrovmImagePruneOutputs]                       = (*sstresource.MicrovmImagePrune)(nil)
+	_ updater[sstresource.NatAddressReleaseInputs, sstresource.NatAddressReleaseOutputs]                       = (*sstresource.NatAddressRelease)(nil)
 	_ deleter[sstresource.OriginAccessControlOutputs]                                                          = (*sstresource.OriginAccessControl)(nil)
 	_ adopter[sstresource.OriginAccessControlInputs, sstresource.OriginAccessControlOutputs]                   = (*sstresource.OriginAccessControl)(nil)
 	_ updater[sstresource.RdsRoleLookupInputs, sstresource.RdsRoleLookupOutputs]                               = (*sstresource.RdsRoleLookup)(nil)

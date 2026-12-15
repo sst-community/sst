@@ -124,6 +124,17 @@ vi.mock("../../src/components/aws/providers/kv-routes-update", async () => {
     },
   };
 });
+// So does the Vpc's NatAddressRelease
+vi.mock("../../src/components/aws/providers/nat-address-release", async () => {
+  const { CustomResource } = await import("@pulumi/pulumi");
+  return {
+    NatAddressRelease: class extends CustomResource {
+      constructor(name: string, args: object, opts?: object) {
+        super("sst:aws:NatAddressRelease", name, { ...args }, opts);
+      }
+    },
+  };
+});
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-function-"));
 const platformRoot = path.resolve(
