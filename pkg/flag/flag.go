@@ -74,7 +74,7 @@ var SST_PULUMI_JOURNALING = isTrue("SST_PULUMI_JOURNALING")
 // SST_PULUMI_JOURNALING does, which it otherwise logs to sst.log only: when it
 // starts, each save of the state, what goes wrong, and a summary at the end.
 // deploy, refresh and remove print the lines with their own, and sst dev in a
-// pane of their own.
+// tab of their own.
 var SST_PULUMI_JOURNALING_LOGS = isTrue("SST_PULUMI_JOURNALING_LOGS")
 
 var SST_NO_BUN = isTrue("NO_BUN") || isTrue("SST_NO_BUN")
