@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -280,50 +281,8 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 			}
 		}
 
-		if len(installPackages) > 0 {
-			log.Info("installing", "packages", installPackages)
-			src, err := fs.FindUp(filepath.Dir(file), "package.json")
-			if err != nil {
-				return nil, err
-			}
-			file, err := os.Open(src)
-			if err != nil {
-				return nil, err
-			}
-			defer file.Close()
-			var parsed js.PackageJson
-			err = json.NewDecoder(file).Decode(&parsed)
-			if err != nil {
-				return nil, err
-			}
-			dependencies := map[string]string{}
-			for _, pkg := range installPackages {
-				version, err := resolveInstallVersion(pkg, properties.Install, filepath.Dir(src), parsed)
-				if err != nil {
-					return nil, err
-				}
-				dependencies[pkg] = version
-			}
-			outPkg := filepath.Join(input.Out(), "package.json")
-			outFile, err := os.Create(outPkg)
-			if err != nil {
-				return nil, err
-			}
-			json.NewEncoder(outFile).Encode(map[string]interface{}{
-				"dependencies": dependencies,
-			})
-			outFile.Close()
-
-			cmd := npmInstallArgs(properties.Architecture, installPackages)
-			proc := process.Command("npm", cmd...)
-			proc.Dir = input.Out()
-			log.Info("running npm", "cmd", cmd)
-			output, err := proc.CombinedOutput()
-			slog.Info("npm output", "output", string(output))
-			if err != nil {
-				return nil, fmt.Errorf("failed to run npm install: %w", err)
-			}
-			log.Info("done installing", "packages", installPackages)
+		if err := installNodeModules(log, input.Out(), filepath.Dir(file), installPackages, properties); err != nil {
+			return nil, err
 		}
 	}
 
@@ -349,6 +308,175 @@ type bunPackageJSON struct {
 type bunWorkspaces struct {
 	Catalog  map[string]string            `json:"catalog"`
 	Catalogs map[string]map[string]string `json:"catalogs"`
+}
+
+// installNodeModules runs npm install for the given packages into out, resolving each
+// package's version from the package.json at or above projectDir. It is used for both a
+// source-built bundle and a prebuilt bundle (where esbuild never runs, so the install that
+// lives alongside the esbuild step must be run separately).
+func installNodeModules(log *slog.Logger, out string, projectDir string, installPackages []string, properties NodeProperties, extraArgs ...string) error {
+	if len(installPackages) == 0 {
+		return nil
+	}
+	log.Info("installing", "packages", installPackages)
+	pkgPath, err := fs.FindUp(projectDir, "package.json")
+	if err != nil {
+		return err
+	}
+	f, err := os.Open(pkgPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	var parsed js.PackageJson
+	if err := json.NewDecoder(f).Decode(&parsed); err != nil {
+		return err
+	}
+	dependencies := map[string]string{}
+	for _, pkg := range installPackages {
+		version, err := resolveInstallVersion(pkg, properties.Install, filepath.Dir(pkgPath), parsed)
+		if err != nil {
+			return err
+		}
+		dependencies[pkg] = version
+	}
+	outPkg := filepath.Join(out, "package.json")
+	outFile, err := os.Create(outPkg)
+	if err != nil {
+		return err
+	}
+	if err := json.NewEncoder(outFile).Encode(map[string]interface{}{
+		"dependencies": dependencies,
+	}); err != nil {
+		outFile.Close()
+		return err
+	}
+	outFile.Close()
+
+	cmd := append(npmInstallArgs(properties.Architecture, installPackages), extraArgs...)
+	proc := process.Command("npm", cmd...)
+	proc.Dir = out
+	log.Info("running npm", "cmd", cmd)
+	output, err := proc.CombinedOutput()
+	log.Info("npm output", "output", string(output))
+	if err != nil {
+		return fmt.Errorf("failed to run npm install: %w\n%s", err, strings.TrimSpace(string(output)))
+	}
+	log.Info("done installing", "packages", installPackages)
+	return nil
+}
+
+// mergeNodeModules moves the packages named in installPackages from one
+// node_modules into another, replacing any of the same name there. Each brings
+// its own dependencies along, as npm's nested install strategy puts them under
+// the package. The other packages npm put at the top, as peer dependencies,
+// which it doesn't nest, are moved in too unless the destination already has
+// them. Nothing else in the destination changes.
+func mergeNodeModules(from string, to string, installPackages []string) error {
+	move := func(name string) error {
+		src := filepath.Join(from, filepath.FromSlash(name))
+		dst := filepath.Join(to, filepath.FromSlash(name))
+		if err := os.RemoveAll(dst); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return err
+		}
+		if err := os.Rename(src, dst); err != nil {
+			// another file system
+			if err := copyDir(src, dst); err != nil {
+				return fmt.Errorf("failed to copy %v into the bundle: %w", name, err)
+			}
+		}
+		return nil
+	}
+	for _, pkg := range installPackages {
+		if _, err := os.Stat(filepath.Join(from, filepath.FromSlash(pkg))); err != nil {
+			return fmt.Errorf("npm didn't install %v: %w", pkg, err)
+		}
+		if err := move(pkg); err != nil {
+			return err
+		}
+	}
+	// what's left at the top: the peer dependencies
+	var rest []string
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == ".bin" || strings.HasPrefix(name, ".package-lock") || !entry.IsDir() {
+			continue
+		}
+		if !strings.HasPrefix(name, "@") {
+			rest = append(rest, name)
+			continue
+		}
+		scoped, err := os.ReadDir(filepath.Join(from, name))
+		if err != nil {
+			return err
+		}
+		for _, s := range scoped {
+			rest = append(rest, name+"/"+s.Name())
+		}
+	}
+	for _, name := range rest {
+		if _, err := os.Stat(filepath.Join(from, filepath.FromSlash(name))); err != nil {
+			// moved already, as one of installPackages
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(to, filepath.FromSlash(name))); err == nil {
+			continue
+		}
+		if err := move(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// copyDir copies a folder, keeping symlinks as symlinks and the files' modes.
+func copyDir(from string, to string) error {
+	return filepath.WalkDir(from, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, p)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(to, rel)
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(target, dst)
+		case info.IsDir():
+			return os.MkdirAll(dst, info.Mode().Perm()|0700)
+		default:
+			src, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			defer src.Close()
+			out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, src); err != nil {
+				out.Close()
+				return err
+			}
+			return out.Close()
+		}
+	})
 }
 
 func resolveInstallPackages(install map[string]string) []string {

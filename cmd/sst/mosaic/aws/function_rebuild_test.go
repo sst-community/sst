@@ -206,6 +206,9 @@ func (f *rebuildRuntime) ShouldRebuild(functionID string, path string) bool {
 }
 
 func (f *rebuildRuntime) ValidateHandler(input *runtime.BuildInput) error { return nil }
+func (f *rebuildRuntime) Install(ctx context.Context, input *runtime.BuildInput) (string, error) {
+	return "", nil
+}
 
 type rebuildWorker struct {
 	logs   *io.PipeReader

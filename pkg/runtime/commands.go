@@ -261,6 +261,10 @@ func expand(word string, env []string) string {
 // says what a handler is, so only it can reject one
 func (c *Commands) ValidateHandler(input *BuildInput) error { return nil }
 
+// Install installs nothing: the package's own build command installs what the
+// function needs
+func (c *Commands) Install(ctx context.Context, input *BuildInput) (string, error) { return "", nil }
+
 // ShouldRebuild is whether the file is one the function's settings watch, and
 // not in its output.
 func (c *Commands) ShouldRebuild(functionID string, file string) bool {
