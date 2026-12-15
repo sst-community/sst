@@ -1,6 +1,8 @@
 import fs from "fs";
 import path from "path";
+import type * as TS from "typescript";
 import { VisibleError } from "../../error.js";
+import type { Plan } from "../ssr-site.js";
 
 // The config files Vite reads, in the order it looks for them
 const VITE_CONFIGS = [
@@ -13,6 +15,51 @@ const VITE_CONFIGS = [
 ];
 
 /**
+ * The plan for a SolidStart app whose build is in `outputPath`.
+ * @internal
+ */
+export async function solidStartPlan(outputPath: string): Promise<Plan> {
+  // Make sure aws-lambda preset is used in nitro.json
+  const nitro = JSON.parse(
+    fs.readFileSync(path.join(outputPath, ".output", "nitro.json"), "utf-8"),
+  );
+
+  if (!["aws-lambda"].includes(nitro.preset)) {
+    throw new VisibleError(
+      `SolidStart must build with Nitro's "aws-lambda" preset. It is currently set to "${nitro.preset}". With SolidStart 2, set it in vite.config.ts with nitro({ preset: "aws-lambda" }). With SolidStart 1, set server.preset in app.config.ts.`,
+    );
+  }
+
+  const basepath = await readBasePath(outputPath, nitroMajorOf(nitro));
+
+  // Remove the .output/public/_server directory from the assets
+  // b/c all `_server` requests should go to the server function. If this folder is
+  // not removed, it will create an s3 route that conflicts with the `_server` route.
+  fs.rmSync(path.join(outputPath, ".output", "public", "_server"), {
+    recursive: true,
+    force: true,
+  });
+
+  return {
+    base: basepath,
+    server: {
+      description: "Server handler for Solid",
+      handler: "index.handler",
+      bundle: path.join(outputPath, ".output", "server"),
+      streaming: nitro?.config?.awsLambda?.streaming === true,
+    },
+    assets: [
+      {
+        from: path.join(".output", "public"),
+        to: "",
+        cached: true,
+      },
+    ],
+    hasStaticRoutes: true,
+  };
+}
+
+/**
  * The base path of a SolidStart app.
  *
  * SolidStart 2 builds with Nitro 3 and sets it as Vite's `base` in
@@ -20,10 +67,11 @@ const VITE_CONFIGS = [
  * app.config.ts. `nitroMajor` is the Nitro major in the build's
  * .output/nitro.json, which says which of the two the app is, also when it has
  * both files, as one does while it's being migrated. Without it, a vite.config
- * that uses `@solidjs/start` counts as SolidStart 2.
+ * that uses `@solidjs/start` counts as SolidStart 2. A SolidStart 2 app with no
+ * vite.config falls back to app.config.ts.
  * @internal
  */
-export function readBasePath(dir: string, nitroMajor?: number) {
+export async function readBasePath(dir: string, nitroMajor?: number) {
   const viteConfig = VITE_CONFIGS.map((file) => path.join(dir, file)).find(
     (file) => fs.existsSync(file),
   );
@@ -32,10 +80,8 @@ export function readBasePath(dir: string, nitroMajor?: number) {
     nitroMajor !== undefined
       ? nitroMajor >= 3
       : viteConfig !== undefined && content.includes("@solidjs/start");
-  if (solidStart2) {
-    if (!viteConfig) return undefined;
+  if (solidStart2 && viteConfig)
     return viteBase(path.basename(viteConfig), content);
-  }
   const appConfig = path.join(dir, "app.config.ts");
   if (fs.existsSync(appConfig)) {
     return fs
@@ -56,144 +102,128 @@ export function nitroMajorOf(nitro: any): number | undefined {
 }
 
 /**
- * Vite's `base` in a vite.config, read without running it. Comments, strings
- * and the `plugins` list are skipped, so neither a commented-out `base` nor a
- * plugin's own `base` option counts. Of the `base` keys left, the one nested
- * least is the config's. A `base` that isn't a plain string, as a variable or
- * `process.env.BASE`, is an error that names the file, since a wrong base path
- * fails quietly: the router doesn't take it off, and every asset is a 404.
+ * Vite's `base` in a vite.config, read with TypeScript's parser and without
+ * running the file. It's the `base` property of the config the file exports:
+ * `export default defineConfig({...})`, a function that returns one, a plain
+ * object, or a variable that holds one. Anything nested, as a plugin's own
+ * `base` option, doesn't count. A `base` that isn't a plain string, as
+ * `process.env.BASE` or a variable, is an error that names the file, and so is
+ * a config SST can't find while the file mentions `base`: a wrong base path
+ * fails quietly, with the router not taking it off and every asset a 404.
  * @internal
  */
-export function viteBase(file: string, source: string) {
-  const code = stripComments(source);
-  type Found = { depth: number; value: string | undefined; at: number };
-  const found: Found[] = [];
-  // the brackets that are open: "{", "[", "(", and "plugins" for the plugins list
-  const stack: string[] = [];
-  let pendingPlugins = false;
-  const braces = () => stack.filter((b) => b === "{").length;
-  const inPlugins = () => stack.includes("plugins");
+export async function viteBase(file: string, source: string) {
+  // the platform's own TypeScript, only when an app has a vite.config
+  const ts: typeof TS = (await import("typescript")).default;
+  const sourceFile = ts.createSourceFile(
+    file,
+    source,
+    ts.ScriptTarget.Latest,
+    true,
+    /\.[cm]?ts$/.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.JS,
+  );
 
-  for (let i = 0; i < code.length; i++) {
-    const c = code[i];
-    if (c === '"' || c === "'" || c === "`") {
-      i = skipString(code, i);
-      continue;
-    }
-    if (c === "{" || c === "(") {
-      stack.push(c);
-      continue;
-    }
-    if (c === "[") {
-      stack.push(pendingPlugins ? "plugins" : "[");
-      pendingPlugins = false;
-      continue;
-    }
-    if (c === "}" || c === ")" || c === "]") {
-      stack.pop();
-      continue;
-    }
-    if (!/[A-Za-z_$]/.test(c)) continue;
-    // an identifier
-    let end = i;
-    while (end < code.length && /[\w$]/.test(code[end])) end++;
-    const word = code.slice(i, end);
-    const before = previousChar(code, i);
-    const after = nextChar(code, end);
-    const isKey =
-      stack[stack.length - 1] === "{" &&
-      (before === "{" || before === ",") &&
-      (after.char === ":" || after.char === "," || after.char === "}");
-    if (isKey && word === "plugins" && after.char === ":") {
-      if (nextChar(code, after.index + 1).char === "[") pendingPlugins = true;
-    }
-    if (isKey && word === "base" && !inPlugins()) {
-      found.push({
-        depth: braces(),
-        value:
-          after.char === ":"
-            ? plainString(code, nextChar(code, after.index + 1).index)
-            : undefined,
-        at: i,
-      });
-    }
-    i = end - 1;
-  }
-
-  if (found.length === 0) return undefined;
-  const depth = Math.min(...found.map((f) => f.depth));
-  const top = found.filter((f) => f.depth === depth);
-  if (top.length > 1)
-    throw new VisibleError(
-      `${file} sets Vite's "base" more than once, so SST can't tell which is the base path of your SolidStart app. Set it once, as a plain string, as base: "/docs".`,
-    );
-  if (top[0].value === undefined)
-    throw new VisibleError(
+  const notPlain = () =>
+    new VisibleError(
       `SST reads the base path of your SolidStart app from Vite's "base" in ${file}, and it has to be a plain string there, as base: "/docs". It can't be a variable, an expression or a template with placeholders, since SST reads the file without running it.`,
     );
-  return top[0].value;
-}
 
-// The source with its comments blanked out, strings kept
-function stripComments(source: string) {
-  let out = "";
-  for (let i = 0; i < source.length; i++) {
-    const c = source[i];
-    if (c === '"' || c === "'" || c === "`") {
-      const end = skipString(source, i);
-      out += source.slice(i, end + 1);
-      i = end;
-      continue;
+  // The object literals an expression evaluates to, as far as the file shows
+  const seen = new Set<TS.Node>();
+  function objects(node: TS.Expression | undefined): TS.ObjectLiteralExpression[] {
+    if (!node || seen.has(node)) return [];
+    seen.add(node);
+    if (ts.isParenthesizedExpression(node)) return objects(node.expression);
+    if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node))
+      return objects(node.expression);
+    if (ts.isObjectLiteralExpression(node)) return [node];
+    // defineConfig(...), and any wrapper that takes the config first
+    if (ts.isCallExpression(node)) return objects(node.arguments[0]);
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      if (!ts.isBlock(node.body)) return objects(node.body);
+      return returns(node.body).flatMap((r) => objects(r));
     }
-    if (c === "/" && source[i + 1] === "/") {
-      while (i < source.length && source[i] !== "\n") i++;
-      out += "\n";
-      continue;
-    }
-    if (c === "/" && source[i + 1] === "*") {
-      const end = source.indexOf("*/", i + 2);
-      i = end === -1 ? source.length : end + 1;
-      out += " ";
-      continue;
-    }
-    out += c;
+    if (ts.isIdentifier(node)) return objects(declared(node.text));
+    return [];
   }
-  return out;
-}
 
-// The index of the quote that ends the string that starts at i
-function skipString(code: string, i: number) {
-  const quote = code[i];
-  for (let j = i + 1; j < code.length; j++) {
-    if (code[j] === "\\") {
-      j++;
+  // The expressions a function body returns, not those of functions in it
+  function returns(body: TS.Node): TS.Expression[] {
+    const found: TS.Expression[] = [];
+    const visit = (n: TS.Node) => {
+      if (ts.isReturnStatement(n) && n.expression) found.push(n.expression);
+      if (ts.isFunctionLike(n)) return;
+      ts.forEachChild(n, visit);
+    };
+    ts.forEachChild(body, visit);
+    return found;
+  }
+
+  // The initializer of a top-level `const name = ...`, or a function of that name
+  function declared(name: string): TS.Expression | undefined {
+    for (const statement of sourceFile.statements) {
+      if (ts.isVariableStatement(statement)) {
+        for (const d of statement.declarationList.declarations)
+          if (ts.isIdentifier(d.name) && d.name.text === name) return d.initializer;
+      }
+      if (ts.isFunctionDeclaration(statement) && statement.name?.text === name && statement.body) {
+        const r = returns(statement.body);
+        return r.length === 1 ? r[0] : undefined;
+      }
+    }
+  }
+
+  // What the file exports: `export default ...` or `module.exports = ...`
+  let exported: TS.Expression | undefined;
+  for (const statement of sourceFile.statements) {
+    if (ts.isExportAssignment(statement)) exported = statement.expression;
+    if (
+      ts.isExpressionStatement(statement) &&
+      ts.isBinaryExpression(statement.expression) &&
+      statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      statement.expression.left.getText(sourceFile) === "module.exports"
+    )
+      exported = statement.expression.right;
+  }
+
+  const configs = objects(exported);
+  if (configs.length === 0) {
+    if (/\bbase\b/.test(source))
+      throw new VisibleError(
+        `SST couldn't find the config that ${file} exports, to read Vite's "base" from it. Export it as export default defineConfig({ base: "/docs", ... }), a function that returns one, or a plain object.`,
+      );
+    return undefined;
+  }
+
+  const values = new Set<string | undefined>();
+  for (const config of configs) {
+    const property = config.properties.find((p) => {
+      const name = p.name;
+      return (
+        name !== undefined &&
+        (ts.isIdentifier(name) || ts.isStringLiteral(name)) &&
+        name.text === "base"
+      );
+    });
+    if (!property) {
+      values.add(undefined);
       continue;
     }
-    if (code[j] === quote) return j;
+    if (!ts.isPropertyAssignment(property)) throw notPlain();
+    let value: TS.Expression = property.initializer;
+    while (
+      ts.isParenthesizedExpression(value) ||
+      ts.isAsExpression(value) ||
+      ts.isSatisfiesExpression(value)
+    )
+      value = value.expression;
+    if (!ts.isStringLiteral(value) && !ts.isNoSubstitutionTemplateLiteral(value))
+      throw notPlain();
+    values.add(value.text);
   }
-  return code.length;
-}
-
-function previousChar(code: string, i: number) {
-  for (let j = i - 1; j >= 0; j--) if (!/\s/.test(code[j])) return code[j];
-  return "";
-}
-
-function nextChar(code: string, i: number) {
-  for (let j = i; j < code.length; j++)
-    if (!/\s/.test(code[j])) return { char: code[j], index: j };
-  return { char: "", index: code.length };
-}
-
-// The value of a string literal at i that's the whole value, up to the next
-// "," or "}", or undefined if it's anything else
-function plainString(code: string, i: number) {
-  const quote = code[i];
-  if (quote !== '"' && quote !== "'" && quote !== "`") return undefined;
-  const end = skipString(code, i);
-  const value = code.slice(i + 1, end);
-  if (quote === "`" && value.includes("${")) return undefined;
-  const after = nextChar(code, end + 1).char;
-  if (after !== "," && after !== "}") return undefined;
-  return value;
+  if (values.size > 1)
+    throw new VisibleError(
+      `${file} returns configs with different values of Vite's "base", so SST can't tell which is the base path of your SolidStart app. Set it once, as a plain string, as base: "/docs".`,
+    );
+  return [...values][0];
 }

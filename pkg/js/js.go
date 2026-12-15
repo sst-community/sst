@@ -305,6 +305,9 @@ const __dirname = topLevelFileUrlToPath(new topLevelURL(".", import.meta.url))
 			"archiver",
 			"glob",
 			"vite", // The remix component uses vite to resolve the user's vite config file. We don't want to bundle it.
+			// The SolidStart component parses the user's vite config with it. It's one
+			// of the platform's dependencies, too big to bundle into every program.
+			"typescript",
 		},
 		Define:   define,
 		Inject:   input.Inject,

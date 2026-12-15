@@ -19,9 +19,17 @@ func TestSolidStartTemplate(t *testing.T) {
 		// mid-migration, with both files: package.json says which
 		{"both files, on 2", map[string]string{"app.config.ts": appConfig, "vite.config.ts": viteConfig, "package.json": `{"dependencies":{"@solidjs/start":"2.2.5"}}`}, true},
 		{"both files, on 1", map[string]string{"app.config.ts": appConfig, "vite.config.ts": viteConfig, "package.json": `{"devDependencies":{"@solidjs/start":"~1.1.0"}}`}, false},
-		// no version to read
-		{"vite.config, no version", map[string]string{"vite.config.ts": viteConfig, "package.json": `{"dependencies":{"@solidjs/start":"workspace:*"}}`}, true},
-		{"app.config, no version", map[string]string{"app.config.ts": appConfig}, false},
+		// specs with no plain leading version
+		{"latest, both files", map[string]string{"app.config.ts": appConfig, "vite.config.ts": viteConfig, "package.json": `{"dependencies":{"@solidjs/start":"latest"}}`}, true},
+		{"workspace range, both files", map[string]string{"app.config.ts": appConfig, "vite.config.ts": viteConfig, "package.json": `{"dependencies":{"@solidjs/start":"workspace:^2.2.5"}}`}, true},
+		{"workspace star", map[string]string{"vite.config.ts": viteConfig, "package.json": `{"dependencies":{"@solidjs/start":"workspace:*"}}`}, true},
+		{"a range up to 3", map[string]string{"vite.config.ts": viteConfig, "package.json": `{"dependencies":{"@solidjs/start":">=1.5 <3"}}`}, true},
+		{"either major", map[string]string{"vite.config.ts": viteConfig, "package.json": `{"dependencies":{"@solidjs/start":"^1 || ^2"}}`}, true},
+		{"a range below 2", map[string]string{"app.config.ts": appConfig, "package.json": `{"dependencies":{"@solidjs/start":">=1.0.0 <2.0.0"}}`}, false},
+		// no package.json: a vite.config means SolidStart 2, as for the component
+		{"vite.config, no package.json", map[string]string{"vite.config.ts": viteConfig}, true},
+		{"both files, no package.json", map[string]string{"app.config.ts": appConfig, "vite.config.ts": viteConfig}, true},
+		{"app.config, no package.json", map[string]string{"app.config.ts": appConfig}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()

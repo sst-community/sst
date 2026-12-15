@@ -1,9 +1,6 @@
-import fs from "fs";
-import path from "path";
 import { ComponentResourceOptions, Output } from "@pulumi/pulumi";
-import { VisibleError } from "../error.js";
 import { Plan, SsrSite, SsrSiteArgs } from "./ssr-site.js";
-import { nitroMajorOf, readBasePath } from "./helpers/solid-start-config.js";
+import { solidStartPlan } from "./helpers/solid-start-config.js";
 
 export interface SolidStartArgs extends SsrSiteArgs {
   /**
@@ -343,54 +340,6 @@ export interface SolidStartArgs extends SsrSiteArgs {
    * ```
    */
   cachePolicy?: SsrSiteArgs["cachePolicy"];
-}
-
-/**
- * The plan for a SolidStart app whose build is in `outputPath`.
- * @internal
- */
-export function solidStartPlan(outputPath: string): Plan {
-  // Make sure aws-lambda preset is used in nitro.json
-  const nitro = JSON.parse(
-    fs.readFileSync(
-      path.join(outputPath, ".output", "nitro.json"),
-      "utf-8",
-    ),
-  );
-
-  if (!["aws-lambda"].includes(nitro.preset)) {
-    throw new VisibleError(
-      `SolidStart must build with Nitro's "aws-lambda" preset. It is currently set to "${nitro.preset}". With SolidStart 2, set it in vite.config.ts with nitro({ preset: "aws-lambda" }). With SolidStart 1, set server.preset in app.config.ts.`,
-    );
-  }
-
-  const basepath = readBasePath(outputPath, nitroMajorOf(nitro));
-
-  // Remove the .output/public/_server directory from the assets
-  // b/c all `_server` requests should go to the server function. If this folder is
-  // not removed, it will create an s3 route that conflicts with the `_server` route.
-  fs.rmSync(path.join(outputPath, ".output", "public", "_server"), {
-    recursive: true,
-    force: true,
-  });
-
-  return {
-    base: basepath,
-    server: {
-      description: "Server handler for Solid",
-      handler: "index.handler",
-      bundle: path.join(outputPath, ".output", "server"),
-      streaming: nitro?.config?.awsLambda?.streaming === true,
-    },
-    assets: [
-      {
-        from: path.join(".output", "public"),
-        to: "",
-        cached: true,
-      },
-    ],
-    hasStaticRoutes: true,
-  };
 }
 
 /**

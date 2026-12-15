@@ -309,19 +309,20 @@ func CmdInit(cli *cli.Cli) error {
 // solidStart2 is whether a SolidStart app is SolidStart 2, which is configured in
 // vite.config and builds with Nitro 3, or SolidStart 1, configured in app.config.
 // The @solidjs/start version in package.json says, also for an app that has both
-// files, as one does while it's being migrated. Without it, an app.config means
-// SolidStart 1.
+// files, as one does while it's being migrated. Without one, a vite.config that
+// uses @solidjs/start means SolidStart 2, as it does for the SolidStart component.
 func solidStart2(hints []string) bool {
 	if major, ok := solidStartMajor("package.json"); ok {
 		return major >= 2
 	}
-	return !slices.ContainsFunc(hints, func(s string) bool {
-		return strings.HasPrefix(s, "app.config") && fileContains(s, "@solidjs/start")
+	return slices.ContainsFunc(hints, func(s string) bool {
+		return strings.HasPrefix(s, "vite.config") && fileContains(s, "@solidjs/start")
 	})
 }
 
-// solidStartMajor is the major version of @solidjs/start that a package.json
-// asks for, as 2 for "^2.2.5"
+// solidStartMajor is the newest major version of @solidjs/start that a
+// package.json allows: 2 for "^2.2.5", "workspace:^2.2.5", "^1 || ^2" and
+// ">=1.5 <3", and for "latest", "next" and "*", which get SolidStart 2 today.
 func solidStartMajor(file string) (int, bool) {
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -341,12 +342,32 @@ func solidStartMajor(file string) (int, bool) {
 	if !ok {
 		return 0, false
 	}
-	match := regexp.MustCompile(`^[\^~>=v\s]*(\d+)`).FindStringSubmatch(spec)
-	if match == nil {
-		return 0, false
+	spec = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(spec, "npm:@solidjs/start@"), "workspace:"))
+	switch spec {
+	case "latest", "next", "*", "x", "":
+		return 2, true
 	}
-	major, err := strconv.Atoi(match[1])
-	return major, err == nil
+	newest, found := 0, false
+	for _, part := range strings.Split(spec, "||") {
+		for _, comparator := range strings.Fields(part) {
+			match := regexp.MustCompile(`^([<>=^~v]*)(\d+)`).FindStringSubmatch(comparator)
+			if match == nil {
+				continue
+			}
+			major, err := strconv.Atoi(match[2])
+			if err != nil {
+				continue
+			}
+			// "<3" allows 2 at most
+			if strings.HasPrefix(match[1], "<") && !strings.HasPrefix(match[1], "<=") {
+				major--
+			}
+			if !found || major > newest {
+				newest, found = major, true
+			}
+		}
+	}
+	return newest, found
 }
 
 func fileContains(filePath string, str string) bool {
