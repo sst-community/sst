@@ -82,7 +82,8 @@ export interface VpcArgs {
    *
    * You can switch an existing VPC between `"managed"` and `"ec2"`. It keeps its Elastic IPs,
    * so its NAT's public addresses stay the same. While it switches, which takes a few
-   * minutes, traffic from the private subnets can leave from another address.
+   * minutes, traffic from the private subnets can leave from another address. A switch to
+   * `"ec2"` also cuts it off for about half a minute, while the NAT instance starts.
    *
    * @default NAT is disabled
    * @example
