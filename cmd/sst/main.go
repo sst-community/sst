@@ -498,6 +498,7 @@ var root = &cli.Command{
 					"",
 					"`SST_PULUMI_JOURNALING=true` applies here too, as it does to [`sst deploy`](#deploy). With",
 					"`SST_PULUMI_JOURNALING_LOGS=true` as well, the journaling backend's lines show in a **Pulumi Backend** tab.",
+					"In `basic` mode they show with the rest of the output, under `Journal`.",
 				}, "\n"),
 			},
 			Flags: []cli.Flag{
