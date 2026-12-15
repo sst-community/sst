@@ -280,7 +280,7 @@ func (r *Runtime) Build(ctx context.Context, input *runtime.BuildInput) (*runtim
 			}
 		}
 
-		if err := installNodeModules(input.Out(), filepath.Dir(file), installPackages, properties); err != nil {
+		if err := installNodeModules(log, input.Out(), filepath.Dir(file), installPackages, properties); err != nil {
 			return nil, err
 		}
 	}
@@ -313,11 +313,11 @@ type bunWorkspaces struct {
 // package's version from the package.json at or above projectDir. It is used for both a
 // source-built bundle and a prebuilt bundle (where esbuild never runs, so the install that
 // lives alongside the esbuild step must be run separately).
-func installNodeModules(out string, projectDir string, installPackages []string, properties NodeProperties) error {
+func installNodeModules(log *slog.Logger, out string, projectDir string, installPackages []string, properties NodeProperties, extraArgs ...string) error {
 	if len(installPackages) == 0 {
 		return nil
 	}
-	slog.Info("installing", "packages", installPackages)
+	log.Info("installing", "packages", installPackages)
 	pkgPath, err := fs.FindUp(projectDir, "package.json")
 	if err != nil {
 		return err
@@ -352,16 +352,43 @@ func installNodeModules(out string, projectDir string, installPackages []string,
 	}
 	outFile.Close()
 
-	cmd := npmInstallArgs(properties.Architecture, installPackages)
+	cmd := append(npmInstallArgs(properties.Architecture, installPackages), extraArgs...)
 	proc := process.Command("npm", cmd...)
 	proc.Dir = out
-	slog.Info("running npm", "cmd", cmd)
+	log.Info("running npm", "cmd", cmd)
 	output, err := proc.CombinedOutput()
-	slog.Info("npm output", "output", string(output))
+	log.Info("npm output", "output", string(output))
 	if err != nil {
 		return fmt.Errorf("failed to run npm install: %w", err)
 	}
-	slog.Info("done installing", "packages", installPackages)
+	log.Info("done installing", "packages", installPackages)
+	return nil
+}
+
+// mergeNodeModules moves the packages named in installPackages from one
+// node_modules into another, replacing any of the same name there. Each brings
+// its own dependencies along, as npm's nested install strategy puts them under
+// the package. Nothing else in the destination changes.
+func mergeNodeModules(from string, to string, installPackages []string) error {
+	for _, pkg := range installPackages {
+		src := filepath.Join(from, filepath.FromSlash(pkg))
+		dst := filepath.Join(to, filepath.FromSlash(pkg))
+		if _, err := os.Stat(src); err != nil {
+			return fmt.Errorf("npm didn't install %v: %w", pkg, err)
+		}
+		if err := os.RemoveAll(dst); err != nil {
+			return err
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return err
+		}
+		if err := os.Rename(src, dst); err != nil {
+			// another file system
+			if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
+				return fmt.Errorf("failed to copy %v into the bundle: %w", pkg, err)
+			}
+		}
+	}
 	return nil
 }
 

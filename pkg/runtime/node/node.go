@@ -419,17 +419,39 @@ func (r *Runtime) ValidateHandler(input *runtime.BuildInput) error {
 // Install installs nodejs.install packages into a prebuilt bundle. A source-built function
 // installs them inside Build; a prebuilt bundle (Bundle set) never reaches Build, so this
 // runs the same install for it.
+// Install puts the nodejs.install packages into a prebuilt bundle. They're
+// installed in a folder of their own and then moved into the bundle's
+// node_modules, so what the bundle already has, as the package.json and the
+// node_modules that Nitro 2 traces, stays as it is: an npm install in the
+// bundle itself would replace its package.json and remove every package that
+// isn't in the new one. In sst dev, which runs a bundle where it is, packages
+// resolve from the project's node_modules, as a source build's do.
 func (r *Runtime) Install(ctx context.Context, input *runtime.BuildInput) error {
 	var properties NodeProperties
 	json.Unmarshal(input.Properties, &properties)
-	if len(properties.Install) == 0 {
+	if len(properties.Install) == 0 || input.Dev {
 		return nil
 	}
+	log := slog.Default().With("service", "runtime.node").With("functionID", input.FunctionID)
+	root := path.ResolveRootDir(input.CfgPath)
 	bundle := input.Bundle
 	if !filepath.IsAbs(bundle) {
-		bundle = filepath.Join(path.ResolveRootDir(input.CfgPath), bundle)
+		bundle = filepath.Join(root, bundle)
 	}
-	return installNodeModules(bundle, path.ResolveRootDir(input.CfgPath), resolveInstallPackages(properties.Install), properties)
+	work := path.ResolveWorkingDir(input.CfgPath)
+	if err := os.MkdirAll(work, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(work, "install-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	packages := resolveInstallPackages(properties.Install)
+	if err := installNodeModules(log, tmp, root, packages, properties, "--install-strategy=nested"); err != nil {
+		return err
+	}
+	return mergeNodeModules(filepath.Join(tmp, "node_modules"), filepath.Join(bundle, "node_modules"), packages)
 }
 
 func (r *Runtime) ShouldRebuild(functionID string, file string) bool {
