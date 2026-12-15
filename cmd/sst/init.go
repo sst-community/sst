@@ -2,11 +2,14 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,12 +94,16 @@ func CmdInit(cli *cli.Cli) error {
 		break
 
 	case slices.ContainsFunc(hints, func(s string) bool {
-		return strings.HasPrefix(s, "app.config") && fileContains(s, "@solidjs/start")
+		return (strings.HasPrefix(s, "app.config") || strings.HasPrefix(s, "vite.config")) &&
+			fileContains(s, "@solidjs/start")
 	}):
 		fmt.Println("  SolidStart detected. This will...")
 		fmt.Println("   - create an sst.config.ts")
 		fmt.Println("   - add sst to package.json")
 		template = "solid-start"
+		if solidStart2(hints) {
+			template = "solid-start-2"
+		}
 		break
 
 	case slices.ContainsFunc(hints, func(s string) bool {
@@ -297,6 +304,70 @@ func CmdInit(cli *cli.Cli) error {
 	}
 	fmt.Println()
 	return nil
+}
+
+// solidStart2 is whether a SolidStart app is SolidStart 2, which is configured in
+// vite.config and builds with Nitro 3, or SolidStart 1, configured in app.config.
+// The @solidjs/start version in package.json says, also for an app that has both
+// files, as one does while it's being migrated. Without one, a vite.config that
+// uses @solidjs/start means SolidStart 2, as it does for the SolidStart component.
+func solidStart2(hints []string) bool {
+	if major, ok := solidStartMajor("package.json"); ok {
+		return major >= 2
+	}
+	return slices.ContainsFunc(hints, func(s string) bool {
+		return strings.HasPrefix(s, "vite.config") && fileContains(s, "@solidjs/start")
+	})
+}
+
+// solidStartMajor is the newest major version of @solidjs/start that a
+// package.json allows: 2 for "^2.2.5", "workspace:^2.2.5", "^1 || ^2" and
+// ">=1.5 <3", and for "latest", "next" and "*", which get SolidStart 2 today.
+func solidStartMajor(file string) (int, bool) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return 0, false
+	}
+	var pkg struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if json.Unmarshal(data, &pkg) != nil {
+		return 0, false
+	}
+	spec, ok := pkg.Dependencies["@solidjs/start"]
+	if !ok {
+		spec, ok = pkg.DevDependencies["@solidjs/start"]
+	}
+	if !ok {
+		return 0, false
+	}
+	spec = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(spec, "npm:@solidjs/start@"), "workspace:"))
+	switch spec {
+	case "latest", "next", "*", "x", "":
+		return 2, true
+	}
+	newest, found := 0, false
+	for _, part := range strings.Split(spec, "||") {
+		for _, comparator := range strings.Fields(part) {
+			match := regexp.MustCompile(`^([<>=^~v]*)(\d+)`).FindStringSubmatch(comparator)
+			if match == nil {
+				continue
+			}
+			major, err := strconv.Atoi(match[2])
+			if err != nil {
+				continue
+			}
+			// "<3" allows 2 at most
+			if strings.HasPrefix(match[1], "<") && !strings.HasPrefix(match[1], "<=") {
+				major--
+			}
+			if !found || major > newest {
+				newest, found = major, true
+			}
+		}
+	}
+	return newest, found
 }
 
 func fileContains(filePath string, str string) bool {

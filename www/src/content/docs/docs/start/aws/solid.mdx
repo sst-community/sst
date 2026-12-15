@@ -41,7 +41,7 @@ npm init solid@latest aws-solid-start
 cd aws-solid-start
 ```
 
-We are picking the **SolidStart**, **_basic_**, and **_TypeScript_** options.
+We are picking the **SolidStart**, **_basic_**, and **_TypeScript_** options, and **2 (Stable)** when it asks which version of SolidStart. SolidStart 2 needs Node.js 24 or later.
 
 ---
 
@@ -56,18 +56,30 @@ npm install
 
 Select the defaults and pick **AWS**. This'll create a `sst.config.ts` file in your project root.
 
-It'll also ask you to update your `app.config.ts` with something like this.
+It'll also ask you to build with Nitro's `aws-lambda` preset in your `vite.config.ts`, with something like this.
 
-```diff lang="ts" title="app.config.ts"
+```diff lang="ts" title="vite.config.ts"
+import { defineConfig } from "vite";
+import { nitro } from "nitro/vite";
+import { solidStart } from "@solidjs/start/config";
+
 export default defineConfig({
-+  server: {
-+    preset: "aws-lambda",
-+    awsLambda: {
-+      streaming: true,
-+    },
-+  },
+  plugins: [
+    solidStart(),
+-    nitro()
++    nitro({
++      preset: "aws-lambda",
++      awsLambda: {
++        streaming: true,
++      },
++    }),
+  ]
 });
 ```
+
+:::note
+A SolidStart 1 app sets this in `app.config.ts` instead, as `server: { preset: "aws-lambda", awsLambda: { streaming: true } }`.
+:::
 
 ---
 
@@ -122,7 +134,7 @@ async function presignedUrl() {
 }
 
 export const route = {
-  load: () => presignedUrl(),
+  preload: () => presignedUrl(),
 };
 ```
 
@@ -225,7 +237,7 @@ npm init solid@latest aws-solid-container
 cd aws-solid-container
 ```
 
-We are picking the **SolidStart**, **_basic_**, and **_TypeScript_** options.
+We are picking the **SolidStart**, **_basic_**, and **_TypeScript_** options, and **1 (Legacy)** when it asks which version of SolidStart: these steps, and their example, use a SolidStart 1 app, configured in `app.config.ts`.
 
 ---
 

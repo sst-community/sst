@@ -13,7 +13,7 @@ async function presignedUrl() {
 }
 
 export const route = {
-  load: () => presignedUrl(),
+  preload: () => presignedUrl(),
 };
 
 export default function Home() {

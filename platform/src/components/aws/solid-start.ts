@@ -1,8 +1,6 @@
-import fs from "fs";
-import path from "path";
 import { ComponentResourceOptions, Output } from "@pulumi/pulumi";
-import { VisibleError } from "../error.js";
 import { Plan, SsrSite, SsrSiteArgs } from "./ssr-site.js";
+import { solidStartPlan } from "./helpers/solid-start-config.js";
 
 export interface SolidStartArgs extends SsrSiteArgs {
   /**
@@ -122,7 +120,8 @@ export interface SolidStartArgs extends SsrSiteArgs {
   /**
    * Set in your SolidStart app. These are made available:
    *
-   * 1. In `vinxi build`, they are loaded into `process.env`.
+   * 1. In the build (`vite build` with SolidStart 2, `vinxi build` with SolidStart 1),
+   *    they are loaded into `process.env`.
    * 2. Locally while running through `sst dev`.
    *
    * :::tip
@@ -218,13 +217,35 @@ export interface SolidStartArgs extends SsrSiteArgs {
    * }
    * ```
    *
-   * You also need to set the `baseURL` property in your `app.config.ts` without a
-   * trailing slash.
+   * You also need to set the base path in your SolidStart app.
    *
    * :::caution
    * If routing to a path, you need to set that as the base path in your
    * SolidStart app as well.
    * :::
+   *
+   * With SolidStart 2, it's Vite's `base` in your `vite.config.ts`.
+   *
+   * ```js title="vite.config.ts" {2}
+   * export default defineConfig({
+   *   base: "/docs",
+   *   plugins: [solidStart(), nitro({ preset: "aws-lambda" })]
+   * });
+   * ```
+   *
+   * And your `Router` needs the same base, or every page is a not found page.
+   *
+   * ```tsx title="src/app.tsx" {2}
+   * <Router
+   *   base={import.meta.env.BASE_URL}
+   *   root={(props) => <Suspense>{props.children}</Suspense>}
+   * >
+   *   <FileRoutes />
+   * </Router>
+   * ```
+   *
+   * With SolidStart 1, it's the `baseURL` property in your `app.config.ts`, without a
+   * trailing slash.
    *
    * ```js title="app.config.ts" {3}
    * export default defineConfig({
@@ -281,7 +302,7 @@ export interface SolidStartArgs extends SsrSiteArgs {
    * }
    * ```
    *
-   * Also, make sure to set the baseURL in your `app.config.ts`, like above.
+   * Also, make sure to set the base path in your SolidStart app, like above.
    */
   router?: SsrSiteArgs["router"];
   /**
@@ -323,6 +344,30 @@ export interface SolidStartArgs extends SsrSiteArgs {
 
 /**
  * The `SolidStart` component lets you deploy a [SolidStart](https://start.solidjs.com) app to AWS.
+ *
+ * It works with SolidStart 2 and SolidStart 1. Your app has to build with Nitro's
+ * `aws-lambda` preset. With SolidStart 2, add Nitro to your `vite.config.ts`.
+ *
+ * ```js title="vite.config.ts"
+ * import { solidStart } from "@solidjs/start/config";
+ * import { nitro } from "nitro/vite";
+ * import { defineConfig } from "vite";
+ *
+ * export default defineConfig({
+ *   plugins: [
+ *     solidStart(),
+ *     nitro({ preset: "aws-lambda", awsLambda: { streaming: true } }),
+ *   ],
+ * });
+ * ```
+ *
+ * With SolidStart 1, set it in your `app.config.ts`.
+ *
+ * ```js title="app.config.ts"
+ * export default defineConfig({
+ *   server: { preset: "aws-lambda", awsLambda: { streaming: true } },
+ * });
+ * ```
  *
  * @example
  *
@@ -401,54 +446,7 @@ export class SolidStart extends SsrSite {
   protected normalizeBuildCommand() { }
 
   protected buildPlan(outputPath: Output<string>): Output<Plan> {
-    return outputPath.apply((outputPath) => {
-      // Make sure aws-lambda preset is used in nitro.json
-      const nitro = JSON.parse(
-        fs.readFileSync(
-          path.join(outputPath, ".output", "nitro.json"),
-          "utf-8",
-        ),
-      );
-
-      if (!["aws-lambda"].includes(nitro.preset)) {
-        throw new VisibleError(
-          `SolidStart's app.config.ts must be configured to use the "aws-lambda" preset. It is currently set to "${nitro.preset}".`,
-        );
-      }
-
-      // Get base path
-      const appConfig = fs.readFileSync(
-        path.join(outputPath, "app.config.ts"),
-        "utf-8",
-      );
-      const basepath = appConfig.match(/baseURL: ['"](.*)['"]/)?.[1];
-
-      // Remove the .output/public/_server directory from the assets
-      // b/c all `_server` requests should go to the server function. If this folder is
-      // not removed, it will create an s3 route that conflicts with the `_server` route.
-      fs.rmSync(path.join(outputPath, ".output", "public", "_server"), {
-        recursive: true,
-        force: true,
-      });
-
-      return {
-        base: basepath,
-        server: {
-          description: "Server handler for Solid",
-          handler: "index.handler",
-          bundle: path.join(outputPath, ".output", "server"),
-          streaming: nitro?.config?.awsLambda?.streaming === true,
-        },
-        assets: [
-          {
-            from: path.join(".output", "public"),
-            to: "",
-            cached: true,
-          },
-        ],
-        hasStaticRoutes: true,
-      };
-    });
+    return outputPath.apply(solidStartPlan);
   }
 
   /**
