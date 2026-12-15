@@ -416,42 +416,51 @@ func (r *Runtime) ValidateHandler(input *runtime.BuildInput) error {
 	return nil
 }
 
-// Install installs nodejs.install packages into a prebuilt bundle. A source-built function
-// installs them inside Build; a prebuilt bundle (Bundle set) never reaches Build, so this
-// runs the same install for it.
-// Install puts the nodejs.install packages into a prebuilt bundle. They're
-// installed in a folder of their own and then moved into the bundle's
-// node_modules, so what the bundle already has, as the package.json and the
-// node_modules that Nitro 2 traces, stays as it is: an npm install in the
-// bundle itself would replace its package.json and remove every package that
-// isn't in the new one. In sst dev, which runs a bundle where it is, packages
-// resolve from the project's node_modules, as a source build's do.
-func (r *Runtime) Install(ctx context.Context, input *runtime.BuildInput) error {
+// Install installs the nodejs.install packages for a prebuilt bundle (Bundle
+// set), which never reaches Build. It copies the bundle into the function's own
+// build folder and installs there, and that copy is what's packaged. The bundle
+// itself stays as it is: sst dev runs it where it is, so it mustn't get Linux
+// binaries, and a site's functions in other regions share it, each with its own
+// architecture.
+//
+// The packages are installed in a folder of their own and then moved into the
+// copy's node_modules, so what the bundle already has, as the package.json and
+// the node_modules that Nitro 2 traces, stays: an npm install in the bundle's
+// folder would replace its package.json and remove every package that isn't in
+// the new one. The versions come from the package.json above the bundle, the
+// site's, as a source build's come from the one above its handler. In sst dev,
+// packages resolve from the project's node_modules, as a source build's do.
+func (r *Runtime) Install(ctx context.Context, input *runtime.BuildInput) (string, error) {
 	var properties NodeProperties
 	json.Unmarshal(input.Properties, &properties)
 	if len(properties.Install) == 0 || input.Dev {
-		return nil
+		return "", nil
 	}
 	log := slog.Default().With("service", "runtime.node").With("functionID", input.FunctionID)
-	root := path.ResolveRootDir(input.CfgPath)
 	bundle := input.Bundle
 	if !filepath.IsAbs(bundle) {
-		bundle = filepath.Join(root, bundle)
+		bundle = filepath.Join(path.ResolveRootDir(input.CfgPath), bundle)
 	}
-	work := path.ResolveWorkingDir(input.CfgPath)
-	if err := os.MkdirAll(work, 0755); err != nil {
-		return err
+	out := input.Out()
+	if err := os.RemoveAll(out); err != nil {
+		return "", err
 	}
-	tmp, err := os.MkdirTemp(work, "install-")
+	if err := copyDir(bundle, out); err != nil {
+		return "", fmt.Errorf("failed to copy the bundle to install into it: %w", err)
+	}
+	tmp, err := os.MkdirTemp(filepath.Dir(out), input.FunctionID+"-install-")
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer os.RemoveAll(tmp)
 	packages := resolveInstallPackages(properties.Install)
-	if err := installNodeModules(log, tmp, root, packages, properties, "--install-strategy=nested"); err != nil {
-		return err
+	if err := installNodeModules(log, tmp, filepath.Dir(bundle), packages, properties, "--install-strategy=nested"); err != nil {
+		return "", err
 	}
-	return mergeNodeModules(filepath.Join(tmp, "node_modules"), filepath.Join(bundle, "node_modules"), packages)
+	if err := mergeNodeModules(filepath.Join(tmp, "node_modules"), filepath.Join(out, "node_modules"), packages); err != nil {
+		return "", err
+	}
+	return out, nil
 }
 
 func (r *Runtime) ShouldRebuild(functionID string, file string) bool {

@@ -33,8 +33,8 @@ func (m *mockRuntime) ShouldRebuild(functionID string, path string) bool {
 func (m *mockRuntime) ValidateHandler(input *runtime.BuildInput) error {
 	return nil
 }
-func (m *mockRuntime) Install(ctx context.Context, input *runtime.BuildInput) error {
-	return nil
+func (m *mockRuntime) Install(ctx context.Context, input *runtime.BuildInput) (string, error) {
+	return "", nil
 }
 
 // outputRuntime returns a build output, like a real runtime does
@@ -137,11 +137,13 @@ func TestCollectionBuildBundleChecksAsItsBuilder(t *testing.T) {
 type recordingRuntime struct {
 	outputRuntime
 	installed bool
+	// the folder Install says to package, "" for the bundle itself
+	copy string
 }
 
-func (m *recordingRuntime) Install(ctx context.Context, input *runtime.BuildInput) error {
+func (m *recordingRuntime) Install(ctx context.Context, input *runtime.BuildInput) (string, error) {
 	m.installed = true
-	return nil
+	return m.copy, nil
 }
 
 func TestCollectionBuildBundleInstalls(t *testing.T) {
@@ -161,6 +163,25 @@ func TestCollectionBuildBundleInstalls(t *testing.T) {
 		_, err := c.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Api", Bundle: "./dist", Handler: "index.handler", Runtime: "nodejs24.x"})
 		require.NoError(t, err)
 		assert.True(t, rr.installed, "Install should run for a prebuilt bundle")
+	})
+
+	t.Run("prebuilt bundle is packaged from the copy Install made", func(t *testing.T) {
+		rr := newRecorder()
+		rr.copy = filepath.Join(t.TempDir(), "Api-src")
+		c := runtime.NewCollection(cfgPath, rr)
+
+		out, err := c.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Api", Bundle: "./dist", Handler: "index.handler", Runtime: "nodejs24.x"})
+		require.NoError(t, err)
+		assert.Equal(t, rr.copy, out.Out)
+	})
+
+	t.Run("prebuilt bundle with nothing to install is packaged as it is", func(t *testing.T) {
+		rr := newRecorder()
+		c := runtime.NewCollection(cfgPath, rr)
+
+		out, err := c.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Api", Bundle: "./dist", Handler: "index.handler", Runtime: "nodejs24.x"})
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(filepath.Dir(cfgPath), "dist"), out.Out)
 	})
 
 	t.Run("source build does not install separately", func(t *testing.T) {

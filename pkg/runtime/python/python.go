@@ -191,7 +191,9 @@ func (r *PythonRuntime) ValidateHandler(input *runtime.BuildInput) error {
 	return nil
 }
 
-func (r *PythonRuntime) Install(ctx context.Context, input *runtime.BuildInput) error { return nil }
+func (r *PythonRuntime) Install(ctx context.Context, input *runtime.BuildInput) (string, error) {
+	return "", nil
+}
 
 func (r *PythonRuntime) ShouldRebuild(functionID string, file string) bool {
 	// Skip paths inside build artifacts, caches, or virtual envs to avoid feedback loops

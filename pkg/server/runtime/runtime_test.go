@@ -20,9 +20,9 @@ func (node) Build(ctx context.Context, input *runtime.BuildInput) (*runtime.Buil
 func (node) Run(ctx context.Context, input *runtime.RunInput) (runtime.Worker, error) {
 	return nil, nil
 }
-func (node) ShouldRebuild(functionID string, path string) bool            { return false }
-func (node) ValidateHandler(input *runtime.BuildInput) error              { return errNoHandler }
-func (node) Install(ctx context.Context, input *runtime.BuildInput) error { return nil }
+func (node) ShouldRebuild(functionID string, path string) bool                      { return false }
+func (node) ValidateHandler(input *runtime.BuildInput) error                        { return errNoHandler }
+func (node) Install(ctx context.Context, input *runtime.BuildInput) (string, error) { return "", nil }
 
 type builder struct{ runtimes *runtime.Collection }
 

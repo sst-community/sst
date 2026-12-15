@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
 	"os"
@@ -359,7 +360,7 @@ func installNodeModules(log *slog.Logger, out string, projectDir string, install
 	output, err := proc.CombinedOutput()
 	log.Info("npm output", "output", string(output))
 	if err != nil {
-		return fmt.Errorf("failed to run npm install: %w", err)
+		return fmt.Errorf("failed to run npm install: %w\n%s", err, strings.TrimSpace(string(output)))
 	}
 	log.Info("done installing", "packages", installPackages)
 	return nil
@@ -368,14 +369,13 @@ func installNodeModules(log *slog.Logger, out string, projectDir string, install
 // mergeNodeModules moves the packages named in installPackages from one
 // node_modules into another, replacing any of the same name there. Each brings
 // its own dependencies along, as npm's nested install strategy puts them under
-// the package. Nothing else in the destination changes.
+// the package. The other packages npm put at the top, as peer dependencies,
+// which it doesn't nest, are moved in too unless the destination already has
+// them. Nothing else in the destination changes.
 func mergeNodeModules(from string, to string, installPackages []string) error {
-	for _, pkg := range installPackages {
-		src := filepath.Join(from, filepath.FromSlash(pkg))
-		dst := filepath.Join(to, filepath.FromSlash(pkg))
-		if _, err := os.Stat(src); err != nil {
-			return fmt.Errorf("npm didn't install %v: %w", pkg, err)
-		}
+	move := func(name string) error {
+		src := filepath.Join(from, filepath.FromSlash(name))
+		dst := filepath.Join(to, filepath.FromSlash(name))
 		if err := os.RemoveAll(dst); err != nil {
 			return err
 		}
@@ -384,12 +384,99 @@ func mergeNodeModules(from string, to string, installPackages []string) error {
 		}
 		if err := os.Rename(src, dst); err != nil {
 			// another file system
-			if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
-				return fmt.Errorf("failed to copy %v into the bundle: %w", pkg, err)
+			if err := copyDir(src, dst); err != nil {
+				return fmt.Errorf("failed to copy %v into the bundle: %w", name, err)
 			}
+		}
+		return nil
+	}
+	for _, pkg := range installPackages {
+		if _, err := os.Stat(filepath.Join(from, filepath.FromSlash(pkg))); err != nil {
+			return fmt.Errorf("npm didn't install %v: %w", pkg, err)
+		}
+		if err := move(pkg); err != nil {
+			return err
+		}
+	}
+	// what's left at the top: the peer dependencies
+	var rest []string
+	entries, err := os.ReadDir(from)
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == ".bin" || strings.HasPrefix(name, ".package-lock") || !entry.IsDir() {
+			continue
+		}
+		if !strings.HasPrefix(name, "@") {
+			rest = append(rest, name)
+			continue
+		}
+		scoped, err := os.ReadDir(filepath.Join(from, name))
+		if err != nil {
+			return err
+		}
+		for _, s := range scoped {
+			rest = append(rest, name+"/"+s.Name())
+		}
+	}
+	for _, name := range rest {
+		if _, err := os.Stat(filepath.Join(from, filepath.FromSlash(name))); err != nil {
+			// moved already, as one of installPackages
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(to, filepath.FromSlash(name))); err == nil {
+			continue
+		}
+		if err := move(name); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// copyDir copies a folder, keeping symlinks as symlinks and the files' modes.
+func copyDir(from string, to string) error {
+	return filepath.WalkDir(from, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, p)
+		if err != nil {
+			return err
+		}
+		dst := filepath.Join(to, rel)
+		info, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case info.Mode()&os.ModeSymlink != 0:
+			target, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			return os.Symlink(target, dst)
+		case info.IsDir():
+			return os.MkdirAll(dst, info.Mode().Perm()|0700)
+		default:
+			src, err := os.Open(p)
+			if err != nil {
+				return err
+			}
+			defer src.Close()
+			out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+			if err != nil {
+				return err
+			}
+			if _, err := io.Copy(out, src); err != nil {
+				out.Close()
+				return err
+			}
+			return out.Close()
+		}
+	})
 }
 
 func resolveInstallPackages(install map[string]string) []string {
