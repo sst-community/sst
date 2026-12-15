@@ -43,10 +43,23 @@ describe("readBasePath", () => {
     expect(readBasePath(dir)).toBeUndefined();
   });
 
-  it("falls through to vite.config.ts when app.config.ts has no baseURL", () => {
+  it("takes the vite.config.ts of a SolidStart 2 app over an app.config.ts left behind", () => {
     const dir = app({
-      "app.config.ts": `export default defineConfig({ server: { preset: "aws-lambda" } });\n`,
+      "app.config.ts": `export default defineConfig({ baseURL: "/old" });\n`,
       "vite.config.ts": VITE_CONFIG("/docs"),
+    });
+    expect(readBasePath(dir)).toBe("/docs");
+    const noBase = app({
+      "app.config.ts": `export default defineConfig({ baseURL: "/old" });\n`,
+      "vite.config.ts": VITE_CONFIG(),
+    });
+    expect(readBasePath(noBase)).toBeUndefined();
+  });
+
+  it("uses app.config.ts when the vite.config doesn't use SolidStart", () => {
+    const dir = app({
+      "app.config.ts": `export default defineConfig({ baseURL: "/docs" });\n`,
+      "vite.config.ts": `export default { base: "/other" };\n`,
     });
     expect(readBasePath(dir)).toBe("/docs");
   });

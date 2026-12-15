@@ -235,6 +235,17 @@ export interface SolidStartArgs extends SsrSiteArgs {
    * });
    * ```
    *
+   * And your `Router` needs the same base, or every page is a not found page.
+   *
+   * ```tsx title="src/app.tsx" {2}
+   * <Router
+   *   base={import.meta.env.BASE_URL}
+   *   root={(props) => <Suspense>{props.children}</Suspense>}
+   * >
+   *   <FileRoutes />
+   * </Router>
+   * ```
+   *
    * With SolidStart 1, it's the `baseURL` property in your `app.config.ts`, without a
    * trailing slash.
    *
@@ -334,19 +345,13 @@ export interface SolidStartArgs extends SsrSiteArgs {
 }
 
 /**
- * The base path of the app: SolidStart 1 sets it as `baseURL` in app.config.ts,
- * and SolidStart 2 as Vite's `base` in vite.config.ts. An app.config.ts with no
- * `baseURL`, as one left over from SolidStart 1, falls through to vite.config.
+ * The base path of the app. SolidStart 2 sets it as Vite's `base` in a
+ * vite.config that uses `@solidjs/start`, and that's read first, so an
+ * app.config.ts left over from SolidStart 1 doesn't count. SolidStart 1 sets
+ * it as `baseURL` in app.config.ts.
  * @internal
  */
 export function readBasePath(dir: string) {
-  const appConfig = path.join(dir, "app.config.ts");
-  if (fs.existsSync(appConfig)) {
-    const base = fs
-      .readFileSync(appConfig, "utf-8")
-      .match(/baseURL: ['"](.*)['"]/)?.[1];
-    if (base !== undefined) return base;
-  }
   for (const file of [
     "vite.config.ts",
     "vite.config.mts",
@@ -354,11 +359,16 @@ export function readBasePath(dir: string) {
     "vite.config.mjs",
   ]) {
     const viteConfig = path.join(dir, file);
-    if (fs.existsSync(viteConfig)) {
-      return fs
-        .readFileSync(viteConfig, "utf-8")
-        .match(/\bbase:\s*['"]([^'"]*)['"]/)?.[1];
-    }
+    if (!fs.existsSync(viteConfig)) continue;
+    const content = fs.readFileSync(viteConfig, "utf-8");
+    if (!content.includes("@solidjs/start")) break;
+    return content.match(/\bbase:\s*['"]([^'"]*)['"]/)?.[1];
+  }
+  const appConfig = path.join(dir, "app.config.ts");
+  if (fs.existsSync(appConfig)) {
+    return fs
+      .readFileSync(appConfig, "utf-8")
+      .match(/baseURL: ['"](.*)['"]/)?.[1];
   }
 }
 

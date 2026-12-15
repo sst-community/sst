@@ -15,7 +15,9 @@
       "properties": [
         "Next steps: build with Nitro's aws-lambda preset in vite.config.ts",
         "",
+        "import { solidStart } from \"@solidjs/start/config\";",
         "import { nitro } from \"nitro/vite\";",
+        "import { defineConfig } from \"vite\";",
         "",
         "export default defineConfig({",
         "  plugins: [",
@@ -24,7 +26,7 @@
         "  ],",
         "});",
         "",
-        "If nitro isn't in your package.json yet, install it: npm install nitro"
+        "If nitro isn't in your package.json yet, install Nitro 3: npm install nitro@^3.0.261211-rc"
       ]
     }
   ]

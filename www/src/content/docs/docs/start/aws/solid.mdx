@@ -254,6 +254,10 @@ Select the defaults and pick **AWS**. This'll create a `sst.config.ts` file in y
 
 It'll also ask you to update your `app.config.ts`. Instead we'll use the **default Node preset**.
 
+:::note
+These container steps, and the example they follow, use a SolidStart 1 app, configured in `app.config.ts`. With SolidStart 2, leave `nitro()` in your `vite.config.ts` without a preset, so it builds for Node.
+:::
+
 ```ts title="app.config.ts"
 import { defineConfig } from "@solidjs/start/config";
 
