@@ -382,3 +382,44 @@ func TestCollectionBuildDevRelinksCopyFiles(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, second, target)
 }
+
+// envRuntime keeps the environment it's asked to run a worker with
+type envRuntime struct {
+	mockRuntime
+	env []string
+}
+
+func (m *envRuntime) Run(ctx context.Context, input *runtime.RunInput) (runtime.Worker, error) {
+	m.env = input.Env
+	return nil, nil
+}
+
+// The stub sends no PATH and Lambda sets no HOME, so a worker gets this
+// machine's. A HOME set in the function's environment reaches the worker and
+// stays.
+func TestCollectionRunGivesTheLocalPath(t *testing.T) {
+	t.Setenv("PATH", "/local/bin:/usr/bin")
+	t.Setenv("HOME", "/local/home")
+
+	t.Run("the function's environment has none", func(t *testing.T) {
+		r := &envRuntime{mockRuntime: mockRuntime{matchFn: func(string) bool { return true }}}
+		c := runtime.NewCollection("cfg", r)
+		_, err := c.Run(context.Background(), &runtime.RunInput{Runtime: "nodejs22.x", FunctionID: "Fn", Env: []string{"AWS_REGION=us-east-1"}})
+		require.NoError(t, err)
+		assert.Contains(t, r.env, "PATH=/local/bin:/usr/bin")
+		assert.Contains(t, r.env, "HOME=/local/home")
+		assert.Contains(t, r.env, "AWS_REGION=us-east-1")
+		assert.Contains(t, r.env, "SST_DEV=true")
+	})
+
+	t.Run("the environment it's given sets them", func(t *testing.T) {
+		r := &envRuntime{mockRuntime: mockRuntime{matchFn: func(string) bool { return true }}}
+		c := runtime.NewCollection("cfg", r)
+		_, err := c.Run(context.Background(), &runtime.RunInput{Runtime: "python3.12", FunctionID: "Fn", Env: []string{"PATH=/opt/tools", "HOME=/tmp"}})
+		require.NoError(t, err)
+		assert.Contains(t, r.env, "PATH=/opt/tools")
+		assert.Contains(t, r.env, "HOME=/tmp")
+		assert.NotContains(t, r.env, "PATH=/local/bin:/usr/bin")
+		assert.NotContains(t, r.env, "HOME=/local/home")
+	})
+}

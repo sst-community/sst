@@ -204,12 +204,7 @@ func (c *Commands) Run(ctx context.Context, input *RunInput) (Worker, error) {
 	if !ok {
 		return nil, fmt.Errorf("%v hasn't been built", input.FunctionID)
 	}
-	env := slices.Clone(input.Env)
-	for _, name := range []string{"PATH", "HOME"} {
-		if value, ok := os.LookupEnv(name); ok && !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, name+"=") }) {
-			env = append(env, name+"="+value)
-		}
-	}
+	env := withLocal(slices.Clone(input.Env), "PATH", "HOME")
 	env = append(env,
 		"AWS_LAMBDA_RUNTIME_API="+input.Server,
 		"_HANDLER="+input.Build.Handler,
