@@ -496,7 +496,8 @@ var root = &cli.Command{
 					"A task's output is sent every second, up to 256 KB at a time. [Read more about",
 					"logs in Live](/docs/live/#logs).",
 					"",
-					"`SST_PULUMI_JOURNALING=true` applies here too, as it does to [`sst deploy`](#deploy).",
+					"`SST_PULUMI_JOURNALING=true` applies here too, as it does to [`sst deploy`](#deploy). With",
+					"`SST_PULUMI_JOURNALING_LOGS=true` as well, the journaling backend's lines show in a **Pulumi Backend** tab.",
 				}, "\n"),
 			},
 			Flags: []cli.Flag{
@@ -878,7 +879,8 @@ var root = &cli.Command{
 					"sst remove --target MyComponent",
 					"```",
 					"",
-					"`SST_PULUMI_JOURNALING=true` applies here too, as it does to [`sst deploy`](#deploy).",
+					"`SST_PULUMI_JOURNALING=true` and `SST_PULUMI_JOURNALING_LOGS=true` apply here too, as they do to",
+					"[`sst deploy`](#deploy).",
 				}, "\n"),
 			},
 			Flags: []cli.Flag{
@@ -1060,7 +1062,8 @@ var root = &cli.Command{
 					"",
 					"This is useful for cases where you want to ensure that your local state is in sync with your cloud provider. [Learn more about how state works](/docs/providers/#how-state-works).",
 					"",
-					"`SST_PULUMI_JOURNALING=true` applies here too, as it does to [`sst deploy`](#deploy).",
+					"`SST_PULUMI_JOURNALING=true` and `SST_PULUMI_JOURNALING_LOGS=true` apply here too, as they do to",
+					"[`sst deploy`](#deploy).",
 				}, "\n"),
 			},
 			Flags: []cli.Flag{

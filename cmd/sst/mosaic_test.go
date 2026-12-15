@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/sst/sst/v3/internal/util"
+	"github.com/sst/sst/v3/pkg/flag"
 )
 
 func TestParseCommand(t *testing.T) {
@@ -69,5 +70,35 @@ func TestParseDevCommand(t *testing.T) {
 	// "Unexpected error occurred".
 	if _, ok := err.(*util.ReadableError); !ok {
 		t.Errorf("error is a %T, want *util.ReadableError", err)
+	}
+}
+
+// sst dev gives the journaling backend's lines a pane of their own only when
+// the backend runs and prints them.
+func TestJournalPane(t *testing.T) {
+	journaling, logs := flag.SST_PULUMI_JOURNALING, flag.SST_PULUMI_JOURNALING_LOGS
+	t.Cleanup(func() {
+		flag.SST_PULUMI_JOURNALING, flag.SST_PULUMI_JOURNALING_LOGS = journaling, logs
+	})
+	for _, c := range []struct{ journaling, logs, want bool }{
+		{false, false, false},
+		{true, false, false},
+		{false, true, false},
+		{true, true, true},
+	} {
+		flag.SST_PULUMI_JOURNALING, flag.SST_PULUMI_JOURNALING_LOGS = c.journaling, c.logs
+		pane, ok := journalPane("/bin/sst")
+		if ok != c.want {
+			t.Errorf("SST_PULUMI_JOURNALING=%v SST_PULUMI_JOURNALING_LOGS=%v: pane %v, want %v", c.journaling, c.logs, ok, c.want)
+		}
+		if !ok {
+			continue
+		}
+		if want := []string{"/bin/sst", "ui", "--filter=journal"}; !reflect.DeepEqual(pane.Args, want) {
+			t.Errorf("the pane runs %q, want %q", pane.Args, want)
+		}
+		if pane.Key != "journal" || pane.Title != "Pulumi Backend" || pane.Icon != "≡" || !pane.Autostart {
+			t.Errorf("the pane is %+v", pane)
+		}
 	}
 }

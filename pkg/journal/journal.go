@@ -39,6 +39,7 @@ import (
 	stacksnapshot "github.com/pulumi/pulumi/pkg/v3/resource/stack/snapshot"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	utilenv "github.com/pulumi/pulumi/sdk/v3/go/common/util/env"
+	"github.com/sst/sst/v3/pkg/flag"
 )
 
 // Options say which state the backend serves.
@@ -54,12 +55,13 @@ type Options struct {
 
 // Server is the backend for one update.
 type Server struct {
-	opts  Options
-	token string
-	log   *slog.Logger
-	ln    net.Listener
-	srv   *http.Server
-	start time.Time
+	opts   Options
+	token  string
+	log    *slog.Logger
+	report reporter
+	ln     net.Listener
+	srv    *http.Server
+	start  time.Time
 
 	// mu guards the journal (the replayer, what it was fed, and whether the
 	// file on disk is behind it) and the stack as the API describes it.
@@ -112,9 +114,10 @@ type stats struct {
 // Start reads the state and starts serving it.
 func Start(opts Options) (*Server, error) {
 	s := &Server{
-		opts:  opts,
-		log:   slog.Default().With("service", "journal"),
-		start: time.Now(),
+		opts:   opts,
+		log:    slog.Default().With("service", "journal"),
+		report: reporter{on: flag.SST_PULUMI_JOURNALING_LOGS},
+		start:  time.Now(),
 		// The same stack always gets the same ID.
 		stackID: uuid.NewSHA1(uuid.NameSpaceURL,
 			[]byte(opts.Org+"/"+opts.Project+"/"+opts.Stack)).String(),
@@ -152,6 +155,7 @@ func Start(opts Options) (*Server, error) {
 	}()
 
 	s.log.Info("backend started", "url", s.URL(), "resources", len(st.base.Resources), "read", took)
+	s.report.printf("backend on %s, %d resources read (%s)", s.ln.Addr(), len(st.base.Resources), seconds(took))
 	return s, nil
 }
 
@@ -249,6 +253,9 @@ func (s *Server) save(final bool) (bool, error) {
 	s.log.Info("state saved",
 		"entries", entries, "new", since, "resources", next.resources, "bytes", s.buf.Len(),
 		"build", built.Sub(start), "encode", encoded.Sub(built), "write", written.Sub(encoded))
+	s.report.printf("saved %d resources, %s, after %d entries, %d new (build %s, encode %s, write %s)",
+		next.resources, kilobytes(s.buf.Len()), entries, since,
+		seconds(built.Sub(start)), seconds(encoded.Sub(built)), seconds(written.Sub(encoded)))
 	if invalid != nil {
 		// Pulumi fails the update at the step that broke the state. Here the
 		// journal fails, and refuses Pulumi's next batch and its completion.
@@ -368,6 +375,9 @@ func (s *Server) close() {
 		"status", status, "batches", st.batches, "entries", st.entries, "bytes", st.bytesIn,
 		"applying", st.applying, "skipped", st.skipped, "events", st.events, "saves", st.saves, "saving", st.saving,
 		"slowest", st.slowest, "total", time.Since(s.start))
+	s.report.printf("%s: %s in %s, applied in %s, %d left the state as it was; %s in %s, slowest %s",
+		status, count(st.entries, "entry", "entries"), count(st.batches, "batch", "batches"), seconds(st.applying),
+		st.skipped, count(st.saves, "save", "saves"), seconds(st.saving), seconds(st.slowest))
 }
 
 // unsaved reports a save that could not be written, the disk full or the
@@ -380,6 +390,7 @@ func (s *Server) unsaved(err error) error {
 	s.saveErr = err
 	s.mu.Unlock()
 	s.log.Error("state not saved", "err", err)
+	s.report.printf("not saved, will try again: %v", err)
 	return err
 }
 
@@ -397,6 +408,7 @@ func (s *Server) fail(err error) error {
 	if s.failed == nil {
 		s.failed = err
 		s.log.Error("backend failed", "err", err)
+		s.report.printf("failed: %v", err)
 	}
 	return s.failed
 }
