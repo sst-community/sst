@@ -574,17 +574,17 @@ export interface FunctionArgs {
    */
   handler: Input<string>;
   /**
-   * The maximum amount of time the function can run. The minimum timeout is 1 second and the maximum is 900 seconds or 15 minutes.
+   * The maximum amount of time the function can run. The minimum timeout is 1 second and the maximum is 1800 seconds or 30 minutes.
    *
    * :::note
    * If a function is connected to another service, the request will time out based on the service's limits.
    * :::
    *
-   * While the maximum timeout is 15 minutes, if a function is connected to other
+   * While the maximum timeout is 30 minutes, if a function is connected to other
    * services, it'll time out based on those limits.
    *
    * - API Gateway has a timeout of 30 seconds. So even if the function has a
-   *   timeout of 15 minutes, the API request will time out after 30 seconds.
+   *   timeout of 30 minutes, the API request will time out after 30 seconds.
    * - CloudFront has a default timeout of 60 seconds. You can have this limit
    *   increased by [contacting AWS Support](https://console.aws.amazon.com/support/home#/case/create?issueType=service-limit-increase).
    *
