@@ -496,8 +496,6 @@ func CmdMosaic(c *cli.Cli) error {
 	return err
 }
 
-// parseDevCommand parses the command of the dev named name, and names it in the
-// error. The error is readable, so the CLI prints it instead of a generic one.
 // paneEnv is the environment every pane of the multiplexer starts from, a copy
 // with no room after its end: each pane appends its own SST_LOG, and an append
 // into that room would write every pane's into the same slot, which a pane
@@ -506,6 +504,8 @@ func paneEnv(base []string, serverURL string, stage string) []string {
 	return slices.Clip(slices.Concat(base, []string{"SST_SERVER=" + serverURL, "SST_STAGE=" + stage}))
 }
 
+// parseDevCommand parses the command of the dev named name, and names it in the
+// error. The error is readable, so the CLI prints it instead of a generic one.
 func parseDevCommand(name string, command string) ([]string, error) {
 	fields, err := parseCommand(command)
 	if err != nil {
