@@ -155,7 +155,7 @@ func Start(opts Options) (*Server, error) {
 	}()
 
 	s.log.Info("backend started", "url", s.URL(), "resources", len(st.base.Resources), "read", took)
-	s.report.printf("backend on %s, %d resources read (%s)", s.ln.Addr(), len(st.base.Resources), seconds(took))
+	s.report.printf("backend on %s, %s read (%s)", s.ln.Addr(), count(len(st.base.Resources), "resource", "resources"), seconds(took))
 	return s, nil
 }
 
@@ -253,8 +253,8 @@ func (s *Server) save(final bool) (bool, error) {
 	s.log.Info("state saved",
 		"entries", entries, "new", since, "resources", next.resources, "bytes", s.buf.Len(),
 		"build", built.Sub(start), "encode", encoded.Sub(built), "write", written.Sub(encoded))
-	s.report.printf("saved %d resources, %s, after %d entries, %d new (build %s, encode %s, write %s)",
-		next.resources, kilobytes(s.buf.Len()), entries, since,
+	s.report.printf("saved %s, %s, after %s, %d new (build %s, encode %s, write %s)",
+		count(next.resources, "resource", "resources"), kilobytes(s.buf.Len()), count(entries, "entry", "entries"), since,
 		seconds(built.Sub(start)), seconds(encoded.Sub(built)), seconds(written.Sub(encoded)))
 	if invalid != nil {
 		// Pulumi fails the update at the step that broke the state. Here the

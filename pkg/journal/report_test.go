@@ -103,15 +103,15 @@ func TestWhatTheBackendReports(t *testing.T) {
 	updates(t)
 	took := `\d+\.\d\ds`
 	expectLines(t, reported(),
-		`backend on 127\.0\.0\.1:\d+, 1 resources read \(`+took+`\)`,
+		`backend on 127\.0\.0\.1:\d+, 1 resource read \(`+took+`\)`,
 		`saved 2 resources, \d+ KB, after 3 entries, 3 new \(build `+took+`, encode `+took+`, write `+took+`\)`,
 		`succeeded: 3 entries in 1 batch, applied in `+took+`, 0 left the state as it was; 1 save in `+took+`, slowest `+took,
 
-		`backend on 127\.0\.0\.1:\d+, 1 resources read \(`+took+`\)`,
+		`backend on 127\.0\.0\.1:\d+, 1 resource read \(`+took+`\)`,
 		`Pulumi is not journaling: every step rewrites the whole state`,
 		`not completed: 0 entries in 0 batches, applied in `+took+`, 0 left the state as it was; 0 saves in `+took+`, slowest `+took,
 
-		`backend on 127\.0\.0\.1:\d+, 1 resources read \(`+took+`\)`,
+		`backend on 127\.0\.0\.1:\d+, 1 resource read \(`+took+`\)`,
 		`not saved, will try again: writing the state: .+`,
 		`failed: applying a journal entry: .+`,
 		`saved 2 resources, \d+ KB, after 3 entries, 3 new \(build `+took+`, encode `+took+`, write `+took+`\)`,
