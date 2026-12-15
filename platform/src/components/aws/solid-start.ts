@@ -334,6 +334,35 @@ export interface SolidStartArgs extends SsrSiteArgs {
 }
 
 /**
+ * The base path of the app: SolidStart 1 sets it as `baseURL` in app.config.ts,
+ * and SolidStart 2 as Vite's `base` in vite.config.ts. An app.config.ts with no
+ * `baseURL`, as one left over from SolidStart 1, falls through to vite.config.
+ * @internal
+ */
+export function readBasePath(dir: string) {
+  const appConfig = path.join(dir, "app.config.ts");
+  if (fs.existsSync(appConfig)) {
+    const base = fs
+      .readFileSync(appConfig, "utf-8")
+      .match(/baseURL: ['"](.*)['"]/)?.[1];
+    if (base !== undefined) return base;
+  }
+  for (const file of [
+    "vite.config.ts",
+    "vite.config.mts",
+    "vite.config.js",
+    "vite.config.mjs",
+  ]) {
+    const viteConfig = path.join(dir, file);
+    if (fs.existsSync(viteConfig)) {
+      return fs
+        .readFileSync(viteConfig, "utf-8")
+        .match(/\bbase:\s*['"]([^'"]*)['"]/)?.[1];
+    }
+  }
+}
+
+/**
  * The `SolidStart` component lets you deploy a [SolidStart](https://start.solidjs.com) app to AWS.
  *
  * It works with SolidStart 2 and SolidStart 1. Your app has to build with Nitro's
@@ -425,33 +454,6 @@ export interface SolidStartArgs extends SsrSiteArgs {
  * console.log(Resource.MyBucket.name);
  * ```
  */
-/**
- * The base path of the app: SolidStart 1 sets it as `baseURL` in app.config.ts,
- * and SolidStart 2 as Vite's `base` in vite.config.ts.
- * @internal
- */
-export function readBasePath(dir: string) {
-  const appConfig = path.join(dir, "app.config.ts");
-  if (fs.existsSync(appConfig)) {
-    return fs
-      .readFileSync(appConfig, "utf-8")
-      .match(/baseURL: ['"](.*)['"]/)?.[1];
-  }
-  for (const file of [
-    "vite.config.ts",
-    "vite.config.mts",
-    "vite.config.js",
-    "vite.config.mjs",
-  ]) {
-    const viteConfig = path.join(dir, file);
-    if (fs.existsSync(viteConfig)) {
-      return fs
-        .readFileSync(viteConfig, "utf-8")
-        .match(/\bbase:\s*['"]([^'"]*)['"]/)?.[1];
-    }
-  }
-}
-
 export class SolidStart extends SsrSite {
   constructor(
     name: string,

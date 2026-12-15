@@ -43,6 +43,14 @@ describe("readBasePath", () => {
     expect(readBasePath(dir)).toBeUndefined();
   });
 
+  it("falls through to vite.config.ts when app.config.ts has no baseURL", () => {
+    const dir = app({
+      "app.config.ts": `export default defineConfig({ server: { preset: "aws-lambda" } });\n`,
+      "vite.config.ts": VITE_CONFIG("/docs"),
+    });
+    expect(readBasePath(dir)).toBe("/docs");
+  });
+
   it("reads Vite's base from a SolidStart 2 vite.config.ts", () => {
     // the regression: a SolidStart 2 app has no app.config.ts, and reading it
     // failed the deploy with ENOENT
