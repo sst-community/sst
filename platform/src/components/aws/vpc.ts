@@ -80,6 +80,10 @@ export interface VpcArgs {
    * NAT EC2 instances are much cheaper than NAT Gateways, the `t4g.nano` instance type is around
    * $3 per month. But you'll need to scale it up manually if you need more bandwidth.
    *
+   * You can switch an existing VPC between `"managed"` and `"ec2"`. It keeps its Elastic IPs,
+   * so its NAT's public addresses stay the same. While it switches, which takes a few
+   * minutes, traffic from the private subnets can leave from another address.
+   *
    * @default NAT is disabled
    * @example
    * ```ts
