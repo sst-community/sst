@@ -90,6 +90,16 @@ func CmdInit(cli *cli.Cli) error {
 		template = "astro"
 		break
 
+	// SolidStart 2 is configured in vite.config, SolidStart 1 in app.config
+	case slices.ContainsFunc(hints, func(s string) bool {
+		return strings.HasPrefix(s, "vite.config") && fileContains(s, "@solidjs/start")
+	}):
+		fmt.Println("  SolidStart detected. This will...")
+		fmt.Println("   - create an sst.config.ts")
+		fmt.Println("   - add sst to package.json")
+		template = "solid-start-2"
+		break
+
 	case slices.ContainsFunc(hints, func(s string) bool {
 		return strings.HasPrefix(s, "app.config") && fileContains(s, "@solidjs/start")
 	}):

@@ -122,7 +122,8 @@ export interface SolidStartArgs extends SsrSiteArgs {
   /**
    * Set in your SolidStart app. These are made available:
    *
-   * 1. In `vinxi build`, they are loaded into `process.env`.
+   * 1. In the build (`vite build` with SolidStart 2, `vinxi build` with SolidStart 1),
+   *    they are loaded into `process.env`.
    * 2. Locally while running through `sst dev`.
    *
    * :::tip
@@ -218,13 +219,24 @@ export interface SolidStartArgs extends SsrSiteArgs {
    * }
    * ```
    *
-   * You also need to set the `baseURL` property in your `app.config.ts` without a
-   * trailing slash.
+   * You also need to set the base path in your SolidStart app.
    *
    * :::caution
    * If routing to a path, you need to set that as the base path in your
    * SolidStart app as well.
    * :::
+   *
+   * With SolidStart 2, it's Vite's `base` in your `vite.config.ts`.
+   *
+   * ```js title="vite.config.ts" {2}
+   * export default defineConfig({
+   *   base: "/docs",
+   *   plugins: [solidStart(), nitro({ preset: "aws-lambda" })]
+   * });
+   * ```
+   *
+   * With SolidStart 1, it's the `baseURL` property in your `app.config.ts`, without a
+   * trailing slash.
    *
    * ```js title="app.config.ts" {3}
    * export default defineConfig({
@@ -281,7 +293,7 @@ export interface SolidStartArgs extends SsrSiteArgs {
    * }
    * ```
    *
-   * Also, make sure to set the baseURL in your `app.config.ts`, like above.
+   * Also, make sure to set the base path in your SolidStart app, like above.
    */
   router?: SsrSiteArgs["router"];
   /**
@@ -323,6 +335,30 @@ export interface SolidStartArgs extends SsrSiteArgs {
 
 /**
  * The `SolidStart` component lets you deploy a [SolidStart](https://start.solidjs.com) app to AWS.
+ *
+ * It works with SolidStart 2 and SolidStart 1. Your app has to build with Nitro's
+ * `aws-lambda` preset. With SolidStart 2, add Nitro to your `vite.config.ts`.
+ *
+ * ```js title="vite.config.ts"
+ * import { solidStart } from "@solidjs/start/config";
+ * import { nitro } from "nitro/vite";
+ * import { defineConfig } from "vite";
+ *
+ * export default defineConfig({
+ *   plugins: [
+ *     solidStart(),
+ *     nitro({ preset: "aws-lambda", awsLambda: { streaming: true } }),
+ *   ],
+ * });
+ * ```
+ *
+ * With SolidStart 1, set it in your `app.config.ts`.
+ *
+ * ```js title="app.config.ts"
+ * export default defineConfig({
+ *   server: { preset: "aws-lambda", awsLambda: { streaming: true } },
+ * });
+ * ```
  *
  * @example
  *
@@ -389,6 +425,33 @@ export interface SolidStartArgs extends SsrSiteArgs {
  * console.log(Resource.MyBucket.name);
  * ```
  */
+/**
+ * The base path of the app: SolidStart 1 sets it as `baseURL` in app.config.ts,
+ * and SolidStart 2 as Vite's `base` in vite.config.ts.
+ * @internal
+ */
+export function readBasePath(dir: string) {
+  const appConfig = path.join(dir, "app.config.ts");
+  if (fs.existsSync(appConfig)) {
+    return fs
+      .readFileSync(appConfig, "utf-8")
+      .match(/baseURL: ['"](.*)['"]/)?.[1];
+  }
+  for (const file of [
+    "vite.config.ts",
+    "vite.config.mts",
+    "vite.config.js",
+    "vite.config.mjs",
+  ]) {
+    const viteConfig = path.join(dir, file);
+    if (fs.existsSync(viteConfig)) {
+      return fs
+        .readFileSync(viteConfig, "utf-8")
+        .match(/\bbase:\s*['"]([^'"]*)['"]/)?.[1];
+    }
+  }
+}
+
 export class SolidStart extends SsrSite {
   constructor(
     name: string,
@@ -412,16 +475,11 @@ export class SolidStart extends SsrSite {
 
       if (!["aws-lambda"].includes(nitro.preset)) {
         throw new VisibleError(
-          `SolidStart's app.config.ts must be configured to use the "aws-lambda" preset. It is currently set to "${nitro.preset}".`,
+          `SolidStart must build with Nitro's "aws-lambda" preset. It is currently set to "${nitro.preset}". With SolidStart 2, set it in vite.config.ts with nitro({ preset: "aws-lambda" }). With SolidStart 1, set server.preset in app.config.ts.`,
         );
       }
 
-      // Get base path
-      const appConfig = fs.readFileSync(
-        path.join(outputPath, "app.config.ts"),
-        "utf-8",
-      );
-      const basepath = appConfig.match(/baseURL: ['"](.*)['"]/)?.[1];
+      const basepath = readBasePath(outputPath);
 
       // Remove the .output/public/_server directory from the assets
       // b/c all `_server` requests should go to the server function. If this folder is
