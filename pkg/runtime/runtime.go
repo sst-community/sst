@@ -37,7 +37,8 @@ import (
 //     run from that folder.
 //   - Run starts a worker that asks for the function's invocations from the
 //     Lambda runtime API at input.Server, with input.Env in its environment,
-//     and of the CLI's only what it needs, like PATH, never its AWS_*
+//     which has the CLI's PATH and HOME (Collection.Run adds them), and of the
+//     rest of the CLI's environment only what it needs, never its AWS_*
 //     variables. input.Server is a host and port, as AWS_LAMBDA_RUNTIME_API is
 //     in Lambda, followed by the worker's path.
 //   - A Worker's Logs is what it prints, and ends when it exits. Stop stops it,
