@@ -57,7 +57,7 @@ describe("Vpc nat switch", () => {
       {
         newResource(args) {
           resources.set(args.name, args);
-          return { id: `${args.name}_id`, state: args.inputs };
+          return { id: args.id || `${args.name}_id`, state: args.inputs };
         },
         call(args) {
           if (args.token === "aws:index/getAvailabilityZones:getAvailabilityZones")
@@ -142,6 +142,24 @@ describe("Vpc nat switch", () => {
         "NamesElasticIp2",
       ]),
     );
+  });
+
+  // With Elastic IPs of your own, it releases those
+  it("releases the Elastic IPs given in nat.ip", async () => {
+    const vpc = new Vpc("OwnIps", {
+      nat: { type: "managed", ip: ["eipalloc-own1", "eipalloc-own2"] },
+    });
+    await resolveOutput(vpc.nodes.natGateways);
+    await vi.waitFor(() =>
+      expect(resources.has("OwnIpsNatAddressRelease")).toBe(true),
+    );
+
+    expect(
+      resources.get("OwnIpsNatAddressRelease")?.inputs.allocationIds,
+    ).toEqual(["eipalloc-own1", "eipalloc-own2"]);
+    // Read by their IDs, not created
+    expect(resources.get("OwnIpsElasticIp1")?.id).toBe("eipalloc-own1");
+    expect(resources.get("OwnIpsElasticIp2")?.id).toBe("eipalloc-own2");
   });
 
   it("makes no release without a NAT", async () => {
