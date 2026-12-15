@@ -41,7 +41,7 @@ npm init solid@latest aws-solid-start
 cd aws-solid-start
 ```
 
-We are picking the **SolidStart**, **_basic_**, and **_TypeScript_** options. This creates a SolidStart 2 app.
+We are picking the **SolidStart**, **_basic_**, and **_TypeScript_** options, and **2 (Stable)** when it asks which version of SolidStart. SolidStart 2 needs Node.js 24 or later.
 
 ---
 
@@ -237,7 +237,7 @@ npm init solid@latest aws-solid-container
 cd aws-solid-container
 ```
 
-We are picking the **SolidStart**, **_basic_**, and **_TypeScript_** options.
+We are picking the **SolidStart**, **_basic_**, and **_TypeScript_** options, and **1 (Legacy)** when it asks which version of SolidStart: these steps, and their example, use a SolidStart 1 app, configured in `app.config.ts`.
 
 ---
 
@@ -253,10 +253,6 @@ npm install
 Select the defaults and pick **AWS**. This'll create a `sst.config.ts` file in your project root.
 
 It'll also ask you to update your `app.config.ts`. Instead we'll use the **default Node preset**.
-
-:::note
-These container steps, and the example they follow, use a SolidStart 1 app, configured in `app.config.ts`. With SolidStart 2, leave `nitro()` in your `vite.config.ts` without a preset, so it builds for Node.
-:::
 
 ```ts title="app.config.ts"
 import { defineConfig } from "@solidjs/start/config";

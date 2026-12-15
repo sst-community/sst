@@ -2,11 +2,14 @@ package main
 
 import (
 	"bufio"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -91,23 +94,16 @@ func CmdInit(cli *cli.Cli) error {
 		break
 
 	case slices.ContainsFunc(hints, func(s string) bool {
-		return strings.HasPrefix(s, "app.config") && fileContains(s, "@solidjs/start")
+		return (strings.HasPrefix(s, "app.config") || strings.HasPrefix(s, "vite.config")) &&
+			fileContains(s, "@solidjs/start")
 	}):
 		fmt.Println("  SolidStart detected. This will...")
 		fmt.Println("   - create an sst.config.ts")
 		fmt.Println("   - add sst to package.json")
 		template = "solid-start"
-		break
-
-	// SolidStart 2 is configured in vite.config. A project with an app.config is
-	// SolidStart 1, above, even if it has a vite.config too.
-	case slices.ContainsFunc(hints, func(s string) bool {
-		return strings.HasPrefix(s, "vite.config") && fileContains(s, "@solidjs/start")
-	}):
-		fmt.Println("  SolidStart detected. This will...")
-		fmt.Println("   - create an sst.config.ts")
-		fmt.Println("   - add sst to package.json")
-		template = "solid-start-2"
+		if solidStart2(hints) {
+			template = "solid-start-2"
+		}
 		break
 
 	case slices.ContainsFunc(hints, func(s string) bool {
@@ -308,6 +304,49 @@ func CmdInit(cli *cli.Cli) error {
 	}
 	fmt.Println()
 	return nil
+}
+
+// solidStart2 is whether a SolidStart app is SolidStart 2, which is configured in
+// vite.config and builds with Nitro 3, or SolidStart 1, configured in app.config.
+// The @solidjs/start version in package.json says, also for an app that has both
+// files, as one does while it's being migrated. Without it, an app.config means
+// SolidStart 1.
+func solidStart2(hints []string) bool {
+	if major, ok := solidStartMajor("package.json"); ok {
+		return major >= 2
+	}
+	return !slices.ContainsFunc(hints, func(s string) bool {
+		return strings.HasPrefix(s, "app.config") && fileContains(s, "@solidjs/start")
+	})
+}
+
+// solidStartMajor is the major version of @solidjs/start that a package.json
+// asks for, as 2 for "^2.2.5"
+func solidStartMajor(file string) (int, bool) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return 0, false
+	}
+	var pkg struct {
+		Dependencies    map[string]string `json:"dependencies"`
+		DevDependencies map[string]string `json:"devDependencies"`
+	}
+	if json.Unmarshal(data, &pkg) != nil {
+		return 0, false
+	}
+	spec, ok := pkg.Dependencies["@solidjs/start"]
+	if !ok {
+		spec, ok = pkg.DevDependencies["@solidjs/start"]
+	}
+	if !ok {
+		return 0, false
+	}
+	match := regexp.MustCompile(`^[\^~>=v\s]*(\d+)`).FindStringSubmatch(spec)
+	if match == nil {
+		return 0, false
+	}
+	major, err := strconv.Atoi(match[1])
+	return major, err == nil
 }
 
 func fileContains(filePath string, str string) bool {
