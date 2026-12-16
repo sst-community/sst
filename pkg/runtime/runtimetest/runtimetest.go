@@ -35,8 +35,8 @@ const (
 	Printed = "hello from the fixture"
 )
 
-// what sst dev gives a worker: the function's environment in Lambda, without
-// what's Lambda's own, like PATH and HOME
+// what the stub sends sst dev: the function's environment in Lambda, without
+// what's Lambda's own, like PATH. Collection.Run adds the local PATH and HOME.
 var workerEnv = []string{
 	"AWS_REGION=us-east-1",
 	"AWS_LAMBDA_FUNCTION_NAME=fixture",
