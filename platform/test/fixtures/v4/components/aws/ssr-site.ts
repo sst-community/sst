@@ -324,7 +324,7 @@ export interface SsrSiteArgs extends BaseSsrSiteArgs {
     /**
      * The maximum amount of time the server function can run.
      *
-     * While Lambda supports timeouts up to 900 seconds, your requests are served
+     * While Lambda supports timeouts up to 1800 seconds, your requests are served
      * through AWS CloudFront. And it has a default limit of 60 seconds.
      *
      * :::tip

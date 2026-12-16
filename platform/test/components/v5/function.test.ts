@@ -257,6 +257,14 @@ describe("Function", () => {
               ? [["MyFunctionDurable", ["options.provider"]]]
               : [],
         },
+        // #418: Lambda allows up to 30 minutes, and both pass it on as it is
+        "a 30-minute timeout": {
+          create: fn(() => ({ handler, timeout: "30 minutes" })),
+          check: () => {
+            const fn = pulumi.resources.find((r) => r.type === LAMBDA)!;
+            expect(fn.inputs.timeout).toBe(1800);
+          },
+        },
         "linked resources and copied files": {
           create: fn(() => ({
             handler,
