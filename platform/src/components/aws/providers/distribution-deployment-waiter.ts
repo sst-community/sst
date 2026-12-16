@@ -20,7 +20,10 @@ export class DistributionDeploymentWaiter extends dynamic.Resource {
     super(
       new rpc.Provider("Aws.DistributionDeploymentWaiter"),
       `${name}.sst.aws.DistributionDeploymentWaiter`,
-      args,
+      // Pulumi makes an output only of a property given here, so isDone,
+      // which only the provider sets, is given as undefined. Without it the
+      // waiter has no isDone, and Cdn's distribution doesn't wait for it.
+      { ...args, isDone: undefined },
       opts,
     );
   }
