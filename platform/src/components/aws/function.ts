@@ -541,8 +541,10 @@ export interface FunctionPythonArgs {
    * }
    * ```
    *
-   * When you run `sst deploy`, it uses a built-in Dockerfile. It also needs
-   * the Docker daemon to be running.
+   * When you run `sst deploy`, it uses a built-in Dockerfile, on the AWS Lambda
+   * base image of the function's `runtime`, as `python3.13` builds on
+   * `public.ecr.aws/lambda/python:3.13`. A runtime before `python3.12` builds
+   * on 3.11. It also needs the Docker daemon to be running.
    *
    * :::note
    * This needs the Docker daemon to be running.
