@@ -263,31 +263,22 @@ func TestNpmInstallArgs(t *testing.T) {
 	tests := []struct {
 		name         string
 		architecture string
-		packages     []string
 		want         []string
 	}{
 		{
 			name:         "x86_64",
 			architecture: "x86_64",
-			packages:     []string{"pg"},
-			want:         []string{"install", "--force", "--os=linux", "--cpu=x64"},
+			want:         []string{"install", "--force", "--os=linux", "--cpu=x64", "--libc=glibc"},
 		},
 		{
 			name:         "arm64",
 			architecture: "arm64",
-			packages:     []string{"pg"},
-			want:         []string{"install", "--force", "--os=linux", "--cpu=arm64"},
-		},
-		{
-			name:         "sharp needs glibc",
-			architecture: "arm64",
-			packages:     []string{"sharp"},
 			want:         []string{"install", "--force", "--os=linux", "--cpu=arm64", "--libc=glibc"},
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := npmInstallArgs(tt.architecture, tt.packages)
+			got := npmInstallArgs(tt.architecture)
 			if !slices.Equal(got, tt.want) {
 				t.Fatalf("npmInstallArgs() = %v, want %v", got, tt.want)
 			}
