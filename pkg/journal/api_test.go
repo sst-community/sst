@@ -47,6 +47,13 @@ func startOn(t *testing.T) (*Server, string) {
 // config, and starts a backend on it.
 func startWith(t *testing.T, base apitype.DeploymentV3) (*Server, string) {
 	t.Helper()
+	return startReporting(t, base, false)
+}
+
+// startReporting is startWith, with the backend telling the UI what it does
+// when report is set.
+func startReporting(t *testing.T, base apitype.DeploymentV3, report bool) (*Server, string) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "dev.json")
 	deployment, err := json.Marshal(base)
 	if err != nil {
@@ -67,7 +74,7 @@ func startWith(t *testing.T, base apitype.DeploymentV3) (*Server, string) {
 	if err := os.WriteFile(path, file, 0644); err != nil {
 		t.Fatal(err)
 	}
-	server, err := Start(Options{StatePath: path, Org: "organization", Project: "bench", Stack: "dev", Dir: t.TempDir()})
+	server, err := Start(Options{StatePath: path, Org: "organization", Project: "bench", Stack: "dev", Dir: t.TempDir(), Report: report})
 	if err != nil {
 		t.Fatal(err)
 	}
