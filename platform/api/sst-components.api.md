@@ -130,6 +130,7 @@ export interface Context {
     command: string;
     contract: number;
     dev: boolean;
+    mock: boolean;
     move: boolean;
     // (undocumented)
     paths: {

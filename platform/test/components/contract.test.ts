@@ -91,6 +91,8 @@ describe("The program contract", () => {
         platform: path.join(getRootDirectory(), ".sst", "platform"),
         home: expect.stringMatching(/sst$/),
       },
+      // As this test runs it
+      mock: true,
     });
     // Named as SST's CLI names it, from the app and the stage
     expect(read.name).toBe("project-stack-Api");

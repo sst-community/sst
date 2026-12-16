@@ -2,15 +2,13 @@ import * as pulumi from "@pulumi/pulumi";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const execFileSync = vi.fn();
-const warnOnce = vi.fn();
 vi.mock("child_process", () => ({ execFileSync }));
-vi.mock("../../src/util/warn", () => ({ warnOnce }));
 
 const { warnIfDockerIsDown, resetDockerCheck, buildsImageWithDocker } =
   await import("../../src/util/docker");
 
 describe("warnIfDockerIsDown", () => {
-  const warn = warnOnce;
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
   beforeEach(() => {
     // The command comes from the program's context, which SST's CLI gives
@@ -23,7 +21,7 @@ describe("warnIfDockerIsDown", () => {
     global.$cli = { command: "deploy" };
     delete process.env.BUILDX_BUILDER;
     execFileSync.mockReset();
-    warnOnce.mockReset();
+    warn.mockClear();
     resetDockerCheck();
   });
 
@@ -59,6 +57,26 @@ describe("warnIfDockerIsDown", () => {
     warnIfDockerIsDown();
     expect(execFileSync).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  // As the Automation API runs an inline program: each run is in a stack of
+  // its own, in the same process
+  it("checks again, and warns again, in the next run of the program", () => {
+    execFileSync.mockImplementation(() => {
+      throw new Error("down");
+    });
+    const stack = vi.spyOn(pulumi.runtime, "getStackResource");
+    try {
+      for (const run of ["first", "second"]) {
+        stack.mockReturnValue({ run } as any);
+        warnIfDockerIsDown();
+        warnIfDockerIsDown();
+      }
+    } finally {
+      stack.mockRestore();
+    }
+    expect(execFileSync).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledTimes(2);
   });
 
   it.each(["diff", "refresh", "remove"])(

@@ -77,3 +77,16 @@ describe("A Pulumi program loaded outside its stack", () => {
     await pulumi.settle();
   });
 });
+
+// SST's mock stands in for Pulumi's engine here, and a program reads that
+// from its context as it does under SST's CLI
+describe("A Pulumi program under SST's mock", () => {
+  it("says so in its context", async () => {
+    const { context } = await import("../../src/components/context");
+    expect(context()).toMatchObject({
+      command: "deploy",
+      mock: true,
+      app: { home: "pulumi" },
+    });
+  });
+});

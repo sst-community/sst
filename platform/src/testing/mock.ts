@@ -6,6 +6,7 @@ import { fileURLToPath } from "url";
 import * as pulumi from "@pulumi/pulumi";
 import { rpc } from "../components/rpc/rpc";
 import { contractVersion } from "../components/contract";
+import { runUnderMock } from "../components/context";
 import { checkResource } from "../components/check";
 import type { MovedPart } from "../components/move";
 import { newRun } from "../util/lazy";
@@ -188,6 +189,9 @@ function asTheCoreReads(outputs: Record<string, any>) {
  */
 export function mockPulumi(input?: MockInput) {
   const plain = input?.plain === true;
+  // The components leave out what only a real deploy needs, like checking
+  // that Docker can be reached
+  runUnderMock();
   urnRoot = plain
     ? `urn:pulumi:${input?.stage ?? "test"}::${input?.app ?? "app"}::`
     : "urn:pulumi:stack::project::";

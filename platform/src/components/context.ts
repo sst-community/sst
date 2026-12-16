@@ -55,6 +55,25 @@ export interface Context {
    * stages only.
    */
   target?: Target;
+  /**
+   * Whether the program runs under SST's mock, `mock()` from `sst/testing`, in a
+   * test. The mock stands in for the engine and the core, and nothing is
+   * deployed, so what only a real deploy needs, like checking that Docker can be
+   * reached, is left out.
+   */
+  mock: boolean;
+}
+
+// Whether SST's mock runs the program, as it says once it's set up, under
+// the core or as Pulumi runs a program on its own
+let mocked = false;
+
+/**
+ * For SST's mock (`sst/testing`): the program runs under it from now on.
+ * @internal
+ */
+export function runUnderMock() {
+  mocked = true;
 }
 
 /**
@@ -85,6 +104,7 @@ function fromCore(): Context {
     target: ($app as { targets?: Record<string, Target> }).targets?.[
       $app.stage
     ],
+    mock: mocked,
   };
 }
 
@@ -125,6 +145,7 @@ function fromPulumi(): Context {
           : path.join(work, "platform"),
       home: path.join(configDir(), "sst"),
     },
+    mock: mocked,
   };
 }
 

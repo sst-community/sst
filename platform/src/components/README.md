@@ -239,9 +239,10 @@ the component reads its args.
   hint on `deploy()`, overrides `registerOutputs()` to do nothing until then, and the
   method reports and registers them. Don't name an output for the CLI. `context()`
   from `sst/components` gives the app, the stage, whether it's `sst dev`, the command
-  and the paths. A component reads them there, not from `$app`, `$dev` or `$cli`,
-  which are for an app's config. In a test, `app.reportOf(name)` is what a component
-  reported.
+  and the paths, and whether `mock()` runs the program, where nothing is deployed: a
+  check of the machine a deploy runs on, like SST's of Docker, is left out then. A
+  component reads them there, not from `$app`, `$dev` or `$cli`, which are for an app's
+  config. In a test, `app.reportOf(name)` is what a component reported.
   A component doesn't create a `DevCommand` for a command of its own: it reports
   `dev`. A report holds one pane, so a component with one per item, like the
   `Service`'s pane for each container, creates them as a `many(DevCommand)` part. The
