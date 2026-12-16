@@ -7,7 +7,7 @@ import {
   type ComponentResourceOptions,
   output,
 } from "@pulumi/pulumi";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPulumi } from "../../helpers/graph";
 import { applyErrors } from "../../helpers/apply-errors";
 
@@ -23,6 +23,13 @@ const SOURCEMAPS = ["index.mjs.map", "chunk.mjs.map"].map((file) => {
   fs.writeFileSync(path.join(maps, file), "{}");
   return path.join(maps, file);
 });
+
+// Whether Docker is checked at the start of a deploy, without running it
+const docker = vi.hoisted(() => ({ warnIfDockerIsDown: vi.fn() }));
+vi.mock("../../../src/util/docker", async (original) => ({
+  ...(await original<typeof import("../../../src/util/docker")>()),
+  warnIfDockerIsDown: docker.warnIfDockerIsDown,
+}));
 
 const pulumi = mockPulumi({
   state: (args) => {
@@ -1315,6 +1322,38 @@ describe("Function", () => {
         /"addEnvironment" was already called/,
       );
       await pulumi.settle();
+    });
+  });
+
+  // #396: the build comes late in a deploy
+  describe("checks Docker at the start of a deploy", () => {
+    const container = {
+      handler: "functions/src/functions/api.handler",
+      runtime: "python3.12" as const,
+      python: { container: true },
+    };
+    // How often Docker is checked as the function is made, before anything
+    // is resolved
+    const checks = async (args: FunctionArgs) => {
+      docker.warnIfDockerIsDown.mockClear();
+      new Function("MyFunction", args);
+      const atStart = docker.warnIfDockerIsDown.mock.calls.length;
+      await pulumi.settle();
+      return atStart;
+    };
+
+    it("when it builds a container image", async () => {
+      expect(await checks(container)).toBe(1);
+    });
+
+    it("not for a function that's zipped", async () => {
+      expect(await checks({ handler: "src/index.handler" })).toBe(0);
+    });
+
+    it("not in sst dev, where it's live", async () => {
+      // @ts-ignore
+      global.$dev = true;
+      expect(await checks(container)).toBe(0);
     });
   });
 });

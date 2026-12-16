@@ -1,7 +1,15 @@
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { output } from "@pulumi/pulumi";
 import { mockPulumi, setSide, sidedClass } from "../../helpers/graph";
 import { applyErrors } from "../../helpers/apply-errors";
@@ -10,6 +18,13 @@ const TASK_DEFINITION = "aws:ecs/taskDefinition:TaskDefinition";
 const IMAGE = "docker-build:index:Image";
 const ROLE = "aws:iam/role:Role";
 const ECR = "123456789012.dkr.ecr.us-east-1.amazonaws.com/sst-asset";
+
+// Whether Docker is checked at the start of a deploy, without running it
+const docker = vi.hoisted(() => ({ warnIfDockerIsDown: vi.fn() }));
+vi.mock("../../../src/util/docker", async (original) => ({
+  ...(await original<typeof import("../../../src/util/docker")>()),
+  warnIfDockerIsDown: docker.warnIfDockerIsDown,
+}));
 
 const pulumi = mockPulumi({
   state: (args) => {
@@ -1399,6 +1414,62 @@ describe("Task", () => {
       ).toThrow(
         /The "name" of container 1 of the "MyTask" task has to be a plain value/,
       );
+    });
+  });
+
+  // #396: the build comes late in a deploy, after the rest is created
+  describe("checks Docker at the start of a deploy", () => {
+    // How often Docker is checked as the task is made, before anything is
+    // resolved, and in all
+    const checks = async (args: object) => {
+      docker.warnIfDockerIsDown.mockClear();
+      new Task("MyTask", { cluster: cluster(), ...args } as any);
+      const atStart = docker.warnIfDockerIsDown.mock.calls.length;
+      await pulumi.settle();
+      return [atStart, docker.warnIfDockerIsDown.mock.calls.length > 0];
+    };
+
+    it("when it builds an image", async () => {
+      expect(await checks({ image: { context: app } })).toEqual([1, true]);
+    });
+
+    it("when one of its containers builds an image", async () => {
+      expect(
+        await checks({
+          containers: [
+            { name: "app", image: "nginx:latest" },
+            { name: "admin", image: { context: admin } },
+          ],
+        }),
+      ).toEqual([1, true]);
+    });
+
+    it("not for images that already exist", async () => {
+      expect(
+        await checks({
+          containers: [
+            { name: "app", image: "nginx:latest" },
+            { name: "admin", image: output("redis:latest") },
+          ],
+        }),
+      ).toEqual([0, false]);
+    });
+
+    it("not in sst dev, which deploys a stub", async () => {
+      // @ts-ignore
+      global.$dev = true;
+      expect(await checks({ image: { context: app } })).toEqual([0, false]);
+    });
+
+    it("not with a task definition it's given", async () => {
+      expect(
+        await checks({
+          existing: {
+            taskDefinition:
+              "arn:aws:ecs:us-east-1:123456789012:task-definition/theirs:3",
+          },
+        }),
+      ).toEqual([0, false]);
     });
   });
 });

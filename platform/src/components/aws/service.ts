@@ -57,6 +57,7 @@ import {
   securityGroupArgs,
 } from "./helpers/load-balancer-args";
 import { URL_UNAVAILABLE } from "./linkable";
+import { buildsImageWithDocker, warnIfDockerIsDown } from "../../util/docker";
 
 const parts = () => ({
   ...fargateTaskParts,
@@ -1581,6 +1582,16 @@ export class Service extends component("sst:aws:Service", parts) {
       plain(args.dev, `The "dev" of the "${name}" service`) !== false &&
       context().dev;
     const task = fargateTaskOf(this.builder(), "service", name, args);
+    // A deploy that builds an image says at its start if Docker can't be
+    // reached, not at the build, after the rest is created, as SST 4's does.
+    // A service or a task definition that's given builds nothing.
+    if (
+      !dev &&
+      !givenService &&
+      !givenDefinition &&
+      buildsImageWithDocker(args)
+    )
+      warnIfDockerIsDown();
     notAnOption(
       args,
       "public",

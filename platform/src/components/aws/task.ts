@@ -23,6 +23,7 @@ import {
 import { securityGroupArgs } from "./helpers/load-balancer-args";
 import { permission } from "./permission";
 import type { Input } from "../input";
+import { buildsImageWithDocker, warnIfDockerIsDown } from "../../util/docker";
 
 const parts = {
   ...fargateTaskParts,
@@ -448,6 +449,10 @@ export class Task extends component("sst:aws:Task", parts) {
       !given &&
       plain(args.dev, `The "dev" of the "${name}" task`) !== false &&
       context().dev;
+    // A deploy that builds an image says at its start if Docker can't be
+    // reached, not at the build, after the rest is created, as SST 4's does.
+    // A task definition that's given builds nothing.
+    if (!dev && !given && buildsImageWithDocker(args)) warnIfDockerIsDown();
     // A task in a `Vpc` is in a public subnet, and needs a public IP to
     // reach the internet
     const hasPublicIp = isPublic || (args.publicIp ?? vpc.isSstVpc);

@@ -74,6 +74,7 @@ import {
 import { Efs } from "./efs.js";
 import { FunctionEnvironmentUpdate } from "./providers/function-environment-update.js";
 import { warnOnce } from "../../../../../src/util/warn.js";
+import { warnIfDockerIsDown } from "../../../../../src/util/docker.js";
 import {
   normalizeRouteArgs,
   RouterRouteArgs,
@@ -2575,6 +2576,8 @@ export class Function extends Component implements Link.Linkable {
           containerCache,
         ]) => {
           if (!isContainer || dev) return;
+
+          warnIfDockerIsDown();
 
           const authToken = ecr.getAuthorizationTokenOutput({
             registryId: bootstrapData.assetEcrRegistryId,

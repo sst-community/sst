@@ -74,6 +74,7 @@ import {
 } from "./helpers/function-code";
 import { devStubCode, linkEncryptionKey } from "./helpers/function-shared";
 import { perRun } from "../../util/lazy";
+import { warnIfDockerIsDown } from "../../util/docker";
 
 // The store each region's dev stub code is in, by the key of devStubCode
 const devStubStores = perRun(() => new Map<string, string>());
@@ -2502,6 +2503,9 @@ export class Function extends component("sst:aws:Function", parts) {
     // in the artifact directory. What's left is to build the image and push
     // it to the container registry.
     function createImage() {
+      // A deploy says now if Docker can't be reached, not only at the build,
+      // which comes late in it
+      warnIfDockerIsDown();
       const repository = store.repository;
       const authToken = ecr.getAuthorizationTokenOutput({
         registryId: repository.registryId,
