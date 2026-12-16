@@ -1759,7 +1759,7 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
       });
       self.part("resourcePolicy", {
         resourceArn: fn.arn,
-        policy: all([endpoint.arn, cdn.nodes.distribution.arn]).apply(
+        policy: all([endpoint.arn, cdn._deployed.arn]).apply(
           ([endpointArn, distributionArn]) =>
             JSON.stringify({
               Version: "2012-10-17",

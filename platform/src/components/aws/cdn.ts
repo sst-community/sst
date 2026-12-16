@@ -23,7 +23,8 @@ import { type DomainArgs, domainOf } from "./helpers/domain";
 
 const parts = {
   /**
-   * The Amazon CloudFront distribution.
+   * The Amazon CloudFront distribution, as soon as it's created. Something of yours
+   * that needs it deployed waits for the `waiter`: `dependsOn: [cdn.nodes.waiter]`.
    */
   distribution: cloudfront.Distribution,
   /**
@@ -192,9 +193,14 @@ export interface CdnArgs extends ComponentArgs<typeof parts> {
   domain?: string | Prettify<CdnDomainArgs>;
   /**
    * Whether to wait for the CloudFront distribution to be deployed before
-   * completing the deployment of the app. What uses its URL doesn't wait for it: to
-   * have something wait, give it `dependsOn: [cdn.nodes.waiter]`. It has to be a plain
-   * value.
+   * completing the deployment of the app. By default it's waited for when it's
+   * created; with `true`, after each change too.
+   *
+   * What reads the distribution waits for it as well: the `url`, and what SST's
+   * components take from it, like a router's ID and the routes, invalidations and
+   * permissions of what it serves. With `false`, nothing waits. Something of
+   * yours that reads `nodes.distribution` gets it as soon as it's created: to have
+   * it wait, give it `dependsOn: [cdn.nodes.waiter]`. It has to be a plain value.
    * @default `true`
    */
   wait?: boolean;
@@ -281,8 +287,11 @@ export function cdnDomain(
  *
  * - `domain`, with its `name`, `aliases` and `redirects`, and `wait` have to be plain
  *   values, not outputs.
- * - `nodes.distribution` is the distribution itself. In SST 4's `Cdn` it was an output
- *   of it.
+ * - `nodes.distribution` is the distribution itself, as soon as it's created. In SST 4's
+ *   `Cdn` it was an output of it, given once the distribution was deployed, as `wait`
+ *   says. The `url`, and what SST's components read from the distribution, still wait
+ *   for that; something of yours that needs it deployed has
+ *   `dependsOn: [cdn.nodes.waiter]`.
  * - `transform` also takes the `waiter`, the `certificate` and the `redirect`.
  * - `domain.dns` is an adapter SST 5's components use, from `sst.aws.dns()`,
  *   `sst.cloudflare.dns()` or `sst.vercel.dns()`. An object written by hand for
@@ -375,10 +384,11 @@ export class Cdn extends component("sst:aws:CDN", parts) {
     });
 
     // As the 4.x `Cdn` deploys it: unless `wait` is set to `true`, a change to
-    // the distribution after it's created isn't waited for. The deploy waits
-    // for it at its end; what reads the distribution doesn't, as in SST 4,
-    // whose waiter was created inside an `apply`, so reading it waited for
-    // nothing. Something that needs it deployed depends on the waiter.
+    // the distribution after it's created isn't waited for, and with `false`
+    // nothing is. What reads the distribution through `_deployed` waits for
+    // the waiter, as what reads SST 4's `nodes.distribution` does since #433.
+    // Before it, SST 4's waiter didn't pass `isDone` to Pulumi, so it had
+    // none, and reading the distribution waited for nothing.
     this.part(
       "waiter",
       {
@@ -422,10 +432,27 @@ export class Cdn extends component("sst:aws:CDN", parts) {
   }
 
   /**
-   * The CloudFront URL of the distribution.
+   * The CloudFront URL of the distribution, once it's deployed, as `wait` says.
    */
   public get url() {
-    return interpolate`https://${this.nodes.distribution.domainName}`;
+    return interpolate`https://${this._deployed.domainName}`;
+  }
+
+  /**
+   * The distribution, given once the waiter has run: what SST's components read
+   * from it waits for the deployment, as it does from SST 4's `nodes.distribution`
+   * since #433. With `wait: false` the waiter doesn't wait, so neither does this.
+   * The distribution itself for one given in `existing`, which has no waiter.
+   * @internal
+   */
+  public get _deployed(): Output<cloudfront.Distribution> {
+    const { distribution, waiter } = this.nodes;
+    // Through its URN, which comes once it has run, as its `isDone` does, and
+    // is known in a preview. SST's provider has no preview, so a waiter about
+    // to be created or updated has no `isDone` in one: one created again, as
+    // on a move, would leave what's read here unknown, and a permission given
+    // the distribution's ARN would show as replaced.
+    return waiter ? waiter.urn.apply(() => distribution) : output(distribution);
   }
 
   /**

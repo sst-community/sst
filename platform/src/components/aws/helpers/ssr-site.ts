@@ -1363,8 +1363,8 @@ export function createSsrSite<
       pathPrefix: output(undefined as string | undefined),
       protection: output(protection as ProtectionConfig),
       kvStoreArn,
-      distributionId: cdn.nodes.distribution.id,
-      distributionArn: cdn.nodes.distribution.arn,
+      distributionId: cdn._deployed.id,
+      distributionArn: cdn._deployed.arn,
       url: all([cdn.domainUrl, cdn.url]).apply(
         ([domainUrl, url]) => (domainUrl ?? url) as string,
       ),

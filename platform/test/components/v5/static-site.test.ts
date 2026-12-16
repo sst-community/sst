@@ -114,9 +114,10 @@ describe("takes over a deployed StaticSite", () => {
     original: () => OriginalSite,
     v5: () => Site,
     // The 4.x site's entries waited for the router's outputs, as in the sites'
-    // suite. Nothing about them needs the router's distribution removed after
-    // them: they're in the router's store, which they still wait for.
-    needlessOrder: /^WebKvKeys before RouterCdnDistribution$/,
+    // suite, which since #433 wait for its distribution to deploy. Nothing about
+    // them needs the router's distribution, or what waited for it, removed
+    // after them: they're in the router's store, which they still wait for.
+    needlessOrder: /^WebKvKeys before RouterCdn(Distribution|Waiter)$/,
     cases: {
       "on a distribution of its own": (Site, opts) =>
         new Site("Web", { path: "web" }, opts),

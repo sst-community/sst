@@ -770,6 +770,37 @@ describe("Router", () => {
     await pulumi.settle();
   });
 
+  // As #433 does for SST 4's: what's read from the router's distribution waits
+  // for it to deploy
+  it("gives its distribution once it's deployed, to itself and what it serves", async () => {
+    const { ssm } = await import("@pulumi/aws");
+    const router = new Router("MyRouter", {
+      protection: "oac",
+      invalidation: true,
+    });
+    new Function("Api", {
+      handler: "src/api.handler",
+      url: { router: { instance: router, path: "/api" } },
+    });
+    new ssm.Parameter("Id", { type: "String", value: router.distributionID });
+    new ssm.Parameter("Url", { type: "String", value: router.url });
+    await pulumi.settle();
+
+    for (const name of [
+      "Id",
+      "Url",
+      "MyRouterInvalidation",
+      // The function's permissions for the distribution, and its route
+      "ApiUrlAccess",
+      "ApiUrlInvoke",
+      "ApiRouteKey",
+    ])
+      expect([name, pulumi.dependsOn(name, "MyRouterCdnWaiter")]).toEqual([
+        name,
+        true,
+      ]);
+  });
+
   // As #384 does for SST 4's: removing a router that created its store deletes
   // the store, so what its routes wrote into it isn't deleted entry by entry
   // first. A route taken off a router that stays is still deleted.

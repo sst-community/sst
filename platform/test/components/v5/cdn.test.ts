@@ -341,6 +341,45 @@ describe("Cdn", () => {
     expect(await valueOf(cdn.domainUrl)).toBe("https://example.com");
   });
 
+  // As #433 does for SST 4's `nodes.distribution`: what reads the distribution
+  // through the CDN waits for it to deploy, the distribution itself doesn't
+  describe("once the distribution is deployed", () => {
+    const parameter = async (
+      name: string,
+      value: Output<string> | string,
+      opts?: object,
+    ) => {
+      const { ssm } = await import("@pulumi/aws");
+      return new ssm.Parameter(name, { type: "String", value }, opts);
+    };
+
+    it("gives its URL, and what depends on the waiter", async () => {
+      const cdn = new Cdn("MyCdn", { ...origin, domain: "example.com" });
+      await parameter("Url", cdn.url);
+      await parameter("Deployed", "yes", { dependsOn: [cdn.nodes.waiter!] });
+      await parameter("Domain", cdn.domainUrl.apply((url) => url!));
+      await parameter("Id", cdn.nodes.distribution.id);
+      await pulumi.settle();
+
+      expect(pulumi.dependsOn("Url", "MyCdnWaiter")).toBe(true);
+      expect(pulumi.dependsOn("Deployed", "MyCdnWaiter")).toBe(true);
+      // The domain is known without the distribution, as in SST 4
+      expect(pulumi.dependsOn("Domain", "MyCdnDistribution")).toBe(false);
+      // The distribution itself is given as soon as it's created
+      expect(pulumi.dependsOn("Id", "MyCdnDistribution")).toBe(true);
+      expect(pulumi.dependsOn("Id", "MyCdnWaiter")).toBe(false);
+    });
+
+    it("waits for nothing for a distribution it's given, which has no waiter", async () => {
+      const cdn = Cdn.get("MyCdn", "E2IDLMESRN6V62");
+      await parameter("Url", cdn.url);
+      await pulumi.settle();
+
+      expect(cdn.nodes.waiter).toBeUndefined();
+      expect(pulumi.dependsOn("Url", "MyCdnDistribution")).toBe(true);
+    });
+  });
+
   it("reads the domain of a distribution it's given", async () => {
     const cdn = Cdn.get("MyCdn", "E2IDLMESRN6V62");
     await pulumi.settle();

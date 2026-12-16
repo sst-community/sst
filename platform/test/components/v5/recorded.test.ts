@@ -266,10 +266,11 @@ function needless(order: string) {
     // still removed before it.
     /^RedisSubnetGroup before NetSecurityGroup$/.test(order) ||
     // A 4.x site creates what it makes from its build inside an apply that
-    // waits for the router's outputs, as in the sites' suite. Nothing about
-    // the site's server or its entries needs the router's distribution or
-    // store removed after them. A static site's entries the same.
-    /^((Next|Astro|Svelte)Server\w+Function|(Next|Astro|Svelte|Static)KvKeys) before Router(KvStore|CdnDistribution)$/.test(
+    // waits for the router's outputs, as in the sites' suite, which since #433
+    // wait for its distribution to deploy. Nothing about the site's server or
+    // its entries needs the router's distribution, its waiter or its store
+    // removed after them. A static site's entries the same.
+    /^((Next|Astro|Svelte)Server\w+Function|(Next|Astro|Svelte|Static)KvKeys) before Router(KvStore|CdnDistribution|CdnWaiter)$/.test(
       order,
     ) ||
     // A 4.x route or authorizer function depends on the API, as in the

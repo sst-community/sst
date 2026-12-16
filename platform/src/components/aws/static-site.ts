@@ -1389,7 +1389,7 @@ export class StaticSite extends component("sst:aws:StaticSite", parts) {
         pathPrefix: output(undefined as string | undefined),
         deletedWith: undefined,
         kvStoreArn,
-        distributionId: cdn.nodes.distribution.id,
+        distributionId: cdn._deployed.id,
         url: all([cdn.domainUrl, cdn.url]).apply(
           ([domainUrl, url]) => (domainUrl ?? url) as string,
         ),

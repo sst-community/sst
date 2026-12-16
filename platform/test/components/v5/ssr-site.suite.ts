@@ -175,12 +175,12 @@ export function ssrSiteSuite(
         original: () => OriginalSite,
         v5: () => Site,
         // 4.x created what it made from the build inside an `apply` that
-        // waited for everything the build read: the router's outputs, a
-        // linked bucket's name, which waits for its CORS rules, and for the
-        // warmer, the server it links, URL and all. Nothing in AWS needs any of
-        // it removed first.
+        // waited for everything the build read: the router's outputs, which
+        // since #433 wait for its distribution to deploy, a linked bucket's
+        // name, which waits for its CORS rules, and for the warmer, the server
+        // it links, URL and all. Nothing in AWS needs any of it removed first.
         needlessOrder: new RegExp(
-          `^(${S}Server\\w+Function before Router(KvStore|CdnDistribution)|${S}KvKeys\\S* before RouterCdnDistribution|${S}\\S+ before UploadsCors|${S}(WarmerTarget|WarmerPermission|Prewarm)\\w+ before ${S}Server\\w+Url(Access|Invoke)?)$`,
+          `^(${S}Server\\w+Function before Router(KvStore|CdnDistribution|CdnWaiter)|${S}KvKeys\\S* before RouterCdn(Distribution|Waiter)|${S}\\S+ before UploadsCors|${S}(WarmerTarget|WarmerPermission|Prewarm)\\w+ before ${S}Server\\w+Url(Access|Invoke)?)$`,
         ),
         cases: {
           "on a distribution of its own": {

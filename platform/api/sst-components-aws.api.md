@@ -1157,6 +1157,8 @@ interface CatchArgs {
 // @public
 export class Cdn extends Cdn_base {
     constructor(name: string, args: CdnArgs, opts?: ComponentResourceOptions);
+    // @internal
+    get _deployed(): Output<cloudfront.Distribution>;
     get domainUrl(): Output<string | undefined>;
     static get(name: string, distributionID: Input_2<string>, opts?: ComponentResourceOptions): Cdn;
     get url(): Output<string>;

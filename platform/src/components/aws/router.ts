@@ -1108,7 +1108,9 @@ function invalidationOf(name: string, args: RouterArgs) {
  * - `domain`, `edge`, `edge.viewerRequest`, `edge.viewerResponse`, `protection`,
  *   `protection.edgeFunction`, `waf`, `waf.logging`, `invalidation` and its `paths` have
  *   to be plain values, not outputs. So does the pattern you give `route()` and `routeBucket()`.
- * - `nodes.cdn` is the `Cdn` itself, not an output.
+ * - `nodes.cdn` is the `Cdn` itself, not an output, and its `nodes.distribution` is the
+ *   distribution as soon as it's created. `distributionID` and `url` are still given
+ *   once it's deployed.
  * - `transform` also takes the key-value store, the functions, the Lambda@Edge function
  *   and its role, and each route's entries in the store.
  * - A route is part of the router: SST 4's `Router` kept each one in a component of its
@@ -1147,7 +1149,7 @@ export class Router extends component("sst:aws:Router", parts) {
     this.routing = cdn ? this.reference(name, cdn) : this.create(name, args);
     if (invalidation)
       this.part("invalidation", {
-        distributionId: this.nodes.cdn.nodes.distribution.id,
+        distributionId: this.distributionID,
         ...invalidation,
       });
     if (!args._skipHint) this.report({ hint: this.url });
@@ -1426,14 +1428,14 @@ async function handler(event) {
   }
 
   /**
-   * The ID of the Router distribution.
+   * The ID of the Router distribution, once it's deployed.
    */
   public get distributionID() {
-    return this.nodes.cdn.nodes.distribution.id;
+    return this.nodes.cdn._deployed.id;
   }
 
   /**
-   * The URL of the Router.
+   * The URL of the Router, once its distribution is deployed.
    *
    * If the `domain` is set, this is the URL with the custom domain.
    * Otherwise, it's the auto-generated CloudFront URL.
@@ -1493,7 +1495,7 @@ async function handler(event) {
 
   /** @internal */
   public get _distributionArn() {
-    return this.nodes.cdn.nodes.distribution.arn;
+    return this.nodes.cdn._deployed.arn;
   }
 
   /**
