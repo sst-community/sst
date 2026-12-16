@@ -108,6 +108,86 @@ func TestPushPartialsWhenInterrupted(t *testing.T) {
 	}
 }
 
+// The event loop asks for a push before it hands an event to the UI, so it
+// can't wait while a slow push is going on.
+func TestRequestPartialDoesNotWait(t *testing.T) {
+	requests := make(chan int, 1)
+	asked := make(chan struct{})
+	go func() {
+		for range 3 {
+			requestPartial(requests)
+		}
+		close(asked)
+	}()
+	select {
+	case <-asked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("asking for a push waited for the one before it")
+	}
+	// The state is read when it's pushed, so one covers them all
+	if len(requests) != 1 {
+		t.Errorf("got %d pending requests, want 1", len(requests))
+	}
+}
+
+// Requests made while a push runs lead to one more push, not one each: a push
+// reads the state as it is when it runs, so the next one covers them all. And
+// asking never waits on the push that's running.
+func TestRequestsDuringAPushLeadToOneMore(t *testing.T) {
+	// as run makes it
+	requests := make(chan int, 1)
+	stopped := make(chan struct{})
+	running := make(chan struct{})
+	finish := make(chan struct{})
+	returned := make(chan struct{})
+	go func() {
+		pushPartials(nil, stopped, requests, func() {
+			running <- struct{}{}
+			<-finish
+		})
+		close(returned)
+	}()
+	// Well under the few seconds after which the state is pushed anyway
+	started := func(when string) {
+		t.Helper()
+		select {
+		case <-running:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("no push %s", when)
+		}
+	}
+
+	requestPartial(requests)
+	started("on the first request")
+	asked := make(chan struct{})
+	go func() {
+		for range 2000 {
+			requestPartial(requests)
+		}
+		close(asked)
+	}()
+	select {
+	case <-asked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("asking for a push waited on the push that was running")
+	}
+	finish <- struct{}{}
+	started("for the requests made during the first")
+	finish <- struct{}{}
+	select {
+	case <-running:
+		t.Fatal("the requests made during a push led to more than one push")
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	close(stopped)
+	select {
+	case <-returned:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the pushes didn't stop")
+	}
+}
+
 // Pulumi checks the state's integrity again when it completes an update, after
 // the summary: a state that fails it fails Pulumi with no error in the events,
 // only in what Pulumi printed.
