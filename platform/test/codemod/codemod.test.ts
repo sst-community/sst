@@ -618,6 +618,9 @@ describe("services, sites and nodes", () => {
       "`Function`'s `nodes.function` is the resource, not an output of it, so it has no `apply`: read it directly, or wrap it in `$output()` where it's set",
       "`Function`'s `nodes.function` is the resource, not an output of it: an `apply` on one needs `$output()`",
       "If this is one of SST's components, its `nodes.distribution` may be the resource, not an output of it, so it has no `apply`: read it directly, or wrap it in `$output()`",
+      expect.stringMatching(
+        /^If this is a `Cdn`'s `nodes.distribution`, it is given as soon as the distribution is created/,
+      ),
     ]);
   });
 
@@ -632,7 +635,11 @@ describe("services, sites and nodes", () => {
         "`Router`'s `nodes.cdn` is the resource, not an output of it: `$output()` keeps `apply` working",
         "`Function`'s `nodes.function` is the resource, not an output of it: `$output()` keeps `apply` working",
       ],
-      notes: [],
+      // The distribution no longer waits for its deploy: the rule below
+      notes: [
+        expect.stringMatching(/^If this is a `Cdn`'s `nodes.distribution`/),
+        expect.stringMatching(/^`Router`'s `nodes.cdn.nodes.distribution`/),
+      ],
     });
     // What's still an output, as a `Cron`'s function, is left as it is
     const cron = `const cron = new sst.aws.CronV2("C", { function: "a.handler", schedule: "rate(1 day)" });\ncron.nodes.function.apply((f) => f.name);`;
@@ -647,6 +654,73 @@ describe("services, sites and nodes", () => {
     ).toBe(
       `const web = new sst.aws.Nextjs("Web");\nObject.values(web.nodes.server)[0].apply((s) => s?.name);\nf(Object.values(web.nodes.server)[0]);\nweb.nodes.server["us-east-1"];`,
     );
+  });
+
+  // #433: SST 4's `nodes.distribution` is given once the distribution is
+  // deployed, as `wait` says. SST 5's is the resource, as soon as it's created.
+  describe("a Cdn's distribution, which no longer waits for its deploy", () => {
+    const given =
+      "is given as soon as the distribution is created. SST 4's was given once it was deployed, as `wait` says, so what read it waited for that.";
+
+    it("notes each read of a Cdn's, with its waiter", () => {
+      const text = `const cdn = new sst.aws.Cdn("C", { origins: [] });\nnew aws.ssm.Parameter("P", { value: cdn.nodes.distribution.arn });\nf(cdn.nodes["distribution"]);\nconst { distribution } = cdn.nodes;\ncdn.nodes.distribution.apply((d) => d.arn);`;
+      const out = config(text);
+      const note = `\`Cdn\`'s \`nodes.distribution\` ${given} Its \`url\` still waits. Give what needs it deployed \`dependsOn: [cdn.nodes.waiter]\``;
+      expect(out.notes).toEqual([
+        note,
+        note,
+        // As for any of nodes' resources
+        "`Cdn`'s `nodes.distribution` is the resource, not an output of it: an `apply` on one needs `$output()`",
+        note,
+        note,
+      ]);
+      // Only the apply is rewritten, as it was
+      expect(out.text).toBe(
+        text.replace(
+          "cdn.nodes.distribution.apply",
+          "$output(cdn.nodes.distribution).apply",
+        ),
+      );
+      expect(out.changes).toEqual([
+        "`Cdn`'s `nodes.distribution` is the resource, not an output of it: `$output()` keeps `apply` working",
+      ]);
+    });
+
+    it("notes a read through a Router's or a site's nodes.cdn, with theirs", () => {
+      const out = config(
+        `const router = new sst.aws.Router("R");\nrouter.nodes.cdn.nodes.distribution.arn;\nconst cdn = router.nodes.cdn;\ncdn.nodes.distribution.id;\nconst site = new sst.aws.StaticSite("S", { path: "web" });\nsite.nodes.cdn?.nodes.distribution.arn;\nconst next = new sst.aws.Nextjs("N");\nnext.nodes.cdn!.nodes.distribution.arn;`,
+      );
+      const router = (waiter: string) =>
+        `\`Router\`'s \`nodes.cdn.nodes.distribution\` ${given} Its \`distributionID\` and \`url\` still wait. Give what needs it deployed \`dependsOn: [${waiter}]\``;
+      expect(out.notes).toEqual([
+        router("router.nodes.cdn.nodes.waiter"),
+        router("cdn.nodes.waiter"),
+        `\`StaticSite\`'s \`nodes.cdn.nodes.distribution\` ${given} Give what needs it deployed \`dependsOn: [site.nodes.cdn?.nodes.waiter]\``,
+        `\`Nextjs\`'s \`nodes.cdn.nodes.distribution\` ${given} Give what needs it deployed \`dependsOn: [next.nodes.cdn!.nodes.waiter]\``,
+      ]);
+    });
+
+    it("notes one it can't trace, as an argument", () => {
+      const out = config(
+        `export function alarm(cdn: any) {\n  return cdn.nodes.distribution.id;\n}`,
+      );
+      expect(out.notes).toEqual([
+        `If this is a \`Cdn\`'s \`nodes.distribution\`, it ${given} Give what needs it deployed \`dependsOn: [cdn.nodes.waiter]\``,
+      ]);
+    });
+
+    // A distribution from `get` has no waiter, and SST 4's didn't wait either,
+    // nor did one with `wait: false`. The v5 alphas' already was the resource.
+    it("leaves alone one that didn't wait in SST 4", () => {
+      for (const text of [
+        `const cdn = sst.aws.Cdn.get("C", "E123");\ncdn.nodes.distribution.arn;`,
+        `sst.aws.Router.get("R", "E123").nodes.cdn.nodes.distribution.arn;`,
+        `const cdn = new sst.aws.Cdn("C", { origins: [], wait: false });\ncdn.nodes.distribution.arn;`,
+        `const cdn = new sst.aws.v5.Cdn("C", { origins: [] });\ncdn.nodes.distribution.arn;`,
+        `const fn = new sst.aws.Function("F", { handler: "a.handler" });\nfn.nodes.function.arn;`,
+      ])
+        expect(config(text).notes, text).toEqual([]);
+    });
   });
 
   it("changes nothing a second time", () => {

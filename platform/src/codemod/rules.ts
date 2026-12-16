@@ -51,6 +51,10 @@ const plainNodes: Record<string, string[]> = {
   Vpc: ["natSecurityGroup", "bastionInstance", "bastionSecurityGroup"],
 };
 
+// The components whose `nodes.cdn` is the `Cdn` they create, in SST 4 and in
+// 5.0, by its 5.0 name: SST 4's `Router` gave it as an output
+const withCdn = ["Router", "StaticSite", "WebFunction", ...ssrSites];
+
 // Every name some component's `nodes` gives as the resource now
 const plainNames = new Set(Object.values(plainNodes).flat());
 
@@ -1225,6 +1229,106 @@ export const rules: Rule[] = [
             }: an \`apply\` on one needs \`$output()\``,
           );
       }
+    },
+  },
+
+  // SST 4's `Cdn` gives `nodes.distribution` once the distribution is
+  // deployed, since #433, as `wait` says, and so what reads it waits for that.
+  // SST 5's is the resource, as soon as it's created: SST's own components
+  // still wait, through the waiter, but what the config reads doesn't, unless
+  // it depends on the waiter. Read directly, or through a component's
+  // `nodes.cdn`.
+  {
+    name: "cdn-distribution",
+    visit: (ctx, node) => {
+      // `x.nodes.distribution`, or `const { distribution } = x.nodes`
+      let nodes: ts.Expression | undefined;
+      const entry = nodesEntry(node);
+      if (entry) {
+        if (entry.key === "distribution") nodes = entry.nodes;
+      } else if (
+        ts.isVariableDeclaration(node) &&
+        ts.isObjectBindingPattern(node.name) &&
+        node.initializer &&
+        ts.isPropertyAccessExpression(node.initializer) &&
+        node.initializer.name.text === "nodes" &&
+        node.name.elements.some(
+          (e) => (e.propertyName ?? e.name).getText() === "distribution",
+        )
+      )
+        nodes = node.initializer;
+      if (!nodes || !ts.isPropertyAccessExpression(nodes)) return;
+      const waiter = `dependsOn: [${ctx.text(nodes)}.waiter]`;
+      const given =
+        "is given as soon as the distribution is created. SST 4's was given once it was deployed, as `wait` says, so what read it waited for that";
+
+      // A `Cdn` the config creates. One from `get` has no waiter, and its
+      // distribution was given as it is in SST 4 too, and so was one that
+      // doesn't wait.
+      const ref = componentOf(ctx, nodes.expression);
+      if (ref) {
+        if (
+          ref.group !== "aws" ||
+          ref.written5 ||
+          ref.five !== "Cdn" ||
+          !ref.created ||
+          literal(prop(argsOf(ref.created, 1), "wait")) === false
+        )
+          return;
+        ctx.note(
+          node,
+          "cdn-distribution",
+          `\`Cdn\`'s \`nodes.distribution\` ${given}. Its \`url\` still waits. Give what needs it deployed \`${waiter}\``,
+        );
+        return;
+      }
+
+      // A component's own, as a `Router`'s `nodes.cdn`, read there or kept in
+      // a variable first
+      let holder: ts.Expression = nodes.expression;
+      for (let depth = 0; depth < 5; depth++) {
+        while (
+          ts.isParenthesizedExpression(holder) ||
+          ts.isNonNullExpression(holder) ||
+          ts.isAsExpression(holder) ||
+          ts.isSatisfiesExpression(holder)
+        )
+          holder = holder.expression;
+        if (!ts.isIdentifier(holder)) break;
+        const decl = ctx.checker.getSymbolAtLocation(holder)?.valueDeclaration;
+        if (!decl || !ts.isVariableDeclaration(decl) || !decl.initializer)
+          break;
+        holder = decl.initializer;
+      }
+      const own = nodesEntry(holder);
+      const owner =
+        own?.key === "cdn" && componentOf(ctx, own.nodes.expression);
+      if (owner) {
+        if (
+          owner.group !== "aws" ||
+          owner.written5 ||
+          !withCdn.includes(owner.five) ||
+          !owner.created
+        )
+          return;
+        ctx.note(
+          node,
+          "cdn-distribution",
+          `\`${owner.five}\`'s \`nodes.cdn.nodes.distribution\` ${given}. ${
+            owner.five === "Router"
+              ? "Its `distributionID` and `url` still wait. "
+              : ""
+          }Give what needs it deployed \`${waiter}\``,
+        );
+        return;
+      }
+
+      // One the codemod can't trace, like a callback's argument
+      ctx.note(
+        node,
+        "cdn-distribution",
+        `If this is a \`Cdn\`'s \`nodes.distribution\`, it ${given}. Give what needs it deployed \`${waiter}\``,
+      );
     },
   },
 
