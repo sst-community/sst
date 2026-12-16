@@ -2,11 +2,15 @@ package watcher
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,8 +20,18 @@ import (
 	"github.com/sst/sst/v3/pkg/project"
 )
 
-type FileChangedEvent struct {
-	Path string
+// FilesChangedEvent lists the files that changed, once nothing in the project
+// has changed for a while (see changeLimiter): one event for a save, an
+// agent's edits or a checkout, however many files they wrote.
+type FilesChangedEvent struct {
+	Paths []string
+}
+
+// WarningEvent is something about the watched files that the person running
+// sst dev should know: files that keep changing, or an SST_WATCHER_DEBOUNCE
+// that can't be read.
+type WarningEvent struct {
+	Message string
 }
 
 type WatchConfig struct {
@@ -25,111 +39,194 @@ type WatchConfig struct {
 	Watch project.Watch
 }
 
-// changeLimiter publishes at most one change per file in each window. The
-// first change is published at once. Changes during the window are folded
-// into one more publish when it ends, so a quick second save isn't lost. That
-// one is skipped when the file's size and modification time are what they
-// were at the last publish: FSEvents can report one write as a create and
-// then a modify, and that shouldn't rebuild twice. This relies on the
-// modification time changing with each save, as it does with the nanosecond
-// times of APFS and ext4. Where times are coarser, like some network mounts,
-// a second save of the same size within the window isn't published; before
-// the limiter folded changes in, any second save within the window was
-// dropped. A file the walk discovered is only published once per window.
+// defaultQuiet is how long nothing in the project has to change before sst
+// dev publishes the changes, unless SST_WATCHER_DEBOUNCE says otherwise.
+const defaultQuiet = time.Second
+
+// devQuiet is sst dev's window: SST_WATCHER_DEBOUNCE, how long in
+// milliseconds nothing in the project has to change before sst dev builds and
+// deploys what changed, 1000 when unset, 0 not to wait. It's read when sst dev
+// starts rather than when the package loads, so that a value in .env, which
+// the CLI loads first, counts. The error says why the value was ignored.
+func devQuiet() (time.Duration, error) {
+	return debounce(os.Getenv("SST_WATCHER_DEBOUNCE"))
+}
+
+// debounce reads SST_WATCHER_DEBOUNCE: a whole number of milliseconds, 0 or
+// more, that a time.Duration holds. Unset, or anything else, the window is
+// defaultQuiet.
+func debounce(value string) (time.Duration, error) {
+	if value == "" {
+		return defaultQuiet, nil
+	}
+	ms, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || ms < 0 || ms > math.MaxInt64/int64(time.Millisecond) {
+		return defaultQuiet, fmt.Errorf("SST_WATCHER_DEBOUNCE is %q, not a number of milliseconds", value)
+	}
+	return time.Duration(ms) * time.Millisecond, nil
+}
+
+// DebounceWarning is the warning about an SST_WATCHER_DEBOUNCE that can't be
+// read, or nil, for the UI to show when sst dev starts. Start logs it too, but
+// on the bus it would come before the UI listens.
+func DebounceWarning() *WarningEvent {
+	if _, err := devQuiet(); err != nil {
+		return &WarningEvent{Message: fmt.Sprintf("%v: sst dev waits %d ms.", err, defaultQuiet.Milliseconds())}
+	}
+	return nil
+}
+
+// quiet, when set, is the window the watcher uses instead of devQuiet's: the
+// tests shorten it. A test sets it before it starts a watcher, and the tests
+// don't run in parallel, so no watcher reads it while it changes.
+var quiet time.Duration
+
+// changeLimiter publishes the files that changed once nothing has changed for
+// a window: every change, to any file, starts the window again. A save that
+// truncates the file and then writes it, a formatter that rewrites it right
+// after, an agent that edits fifty files, or a checkout that rewrites
+// thousands, give one publish, of every file as it ends up, so sst dev builds
+// and deploys once, after the last change, not once per write and not from a
+// version in between. One publish for them all also keeps a checkout's
+// thousands of files from overflowing the bus, which drops what a subscriber
+// hasn't taken. A file the walk discovers is one more change, so its
+// content written right after joins the same publish.
 //
-// A file whose window has passed with nothing pending is forgotten, as its
-// next change is published at once either way, so files holds only those
-// changed in about the last window, not every file changed in the session.
+// What it costs: sst dev starts a build a window after the last change, not
+// at the first. Files that never stop changing, such as a database, a log or
+// a bundler's output inside the watched paths, would hold back every publish.
+// So once the changes have been held back for warnAfter windows, the limiter
+// publishes what changed, and again every warnAfter windows while they go on,
+// and warns, once, with the files that changed most.
 type changeLimiter struct {
-	mu      sync.Mutex
-	window  time.Duration
-	files   map[string]fileChange
-	publish func(path string)
-	closed  bool
-	// when files was last swept of the files it can forget
-	swept time.Time
+	mu     sync.Mutex
+	window time.Duration
+	// the files changed since the last publish, in the order they first
+	// changed, and how many times each changed
+	files   []string
+	changes map[string]int
+	// when the first and the last of those changes came, and whether a timer
+	// waits for the window to end
+	first   time.Time
+	last    time.Time
+	waiting bool
+	publish func(paths []string)
+	// warn is told how long the changes have been held back and the files
+	// that changed most, once they have been held back for warnAfter windows,
+	// and once until they stop
+	warn   func(over time.Duration, most []fileChanges)
+	warned bool
+	closed bool
 	// now and afterFunc are time.Now and time.AfterFunc, which a test replaces
 	// with a clock of its own
 	now       func() time.Time
 	afterFunc func(time.Duration, func())
 }
 
-type fileChange struct {
-	timestamp time.Time
-	stamp     fileStamp
-	pending   bool
+// warnAfter is how many windows the changes are held back, ten seconds in sst
+// dev, before the limiter publishes them anyway and warns.
+const warnAfter = 10
+
+// keepChanging is the warning, which names no file: the files that changed
+// most can be source an agent edits, not something to leave out. The log
+// lists them.
+const keepChanging = "Some files keep changing, which can cause repeated deploys. Find them in .sst/log/sst.log."
+
+// fileChanges is a file and how many times it changed.
+type fileChanges struct {
+	path    string
+	changes int
 }
 
-type fileStamp struct {
-	exists bool
-	size   int64
-	mod    int64
-}
-
-func newChangeLimiter(window time.Duration, publish func(path string)) *changeLimiter {
+func newChangeLimiter(window time.Duration, publish func(paths []string)) *changeLimiter {
 	return &changeLimiter{
 		window:    window,
-		files:     map[string]fileChange{},
+		changes:   map[string]int{},
 		publish:   publish,
+		warn:      func(time.Duration, []fileChanges) {},
 		now:       time.Now,
 		afterFunc: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 	}
 }
 
-func stampOf(path string) fileStamp {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fileStamp{}
-	}
-	return fileStamp{exists: true, size: info.Size(), mod: info.ModTime().UnixNano()}
-}
-
-func (l *changeLimiter) change(path string, discovered bool) {
+func (l *changeLimiter) change(path string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
 		return
 	}
-
-	now := l.now()
-	if now.Sub(l.swept) > l.window {
-		l.swept = now
-		for p, f := range l.files {
-			if !f.pending && now.Sub(f.timestamp) > l.window {
-				delete(l.files, p)
-			}
-		}
+	if l.changes[path] == 0 {
+		l.files = append(l.files, path)
 	}
-	last, ok := l.files[path]
-	if !ok || now.Sub(last.timestamp) > l.window {
-		l.files[path] = fileChange{timestamp: now, stamp: stampOf(path)}
-		l.publish(path)
-		return
+	l.changes[path]++
+	l.last = l.now()
+	if !l.waiting {
+		l.waiting = true
+		l.first = l.last
+		l.afterFunc(l.window, l.flush)
 	}
-	if discovered || last.pending {
-		return
-	}
-	last.pending = true
-	l.files[path] = last
-	l.afterFunc(last.timestamp.Add(l.window).Sub(now), func() { l.flush(path) })
 }
 
-func (l *changeLimiter) flush(path string) {
+// flush publishes the changed files when the window has passed since the last
+// change, or waits for the rest of it.
+func (l *changeLimiter) flush() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	last, ok := l.files[path]
-	if l.closed || !ok || !last.pending {
+	if l.closed {
 		return
 	}
+	now := l.now()
+	if rest := l.last.Add(l.window).Sub(now); rest > 0 {
+		if held := now.Sub(l.first); held >= warnAfter*l.window {
+			if !l.warned {
+				l.warned = true
+				l.warn(held, l.mostChanged(5))
+			}
+			// the changes go on: publish those so far, and hold the next ones
+			// back for as long at most
+			l.first = now
+			l.publishChanges()
+		}
+		l.afterFunc(rest, l.flush)
+		return
+	}
+	l.waiting, l.warned = false, false
+	l.publishChanges()
+}
 
-	last.pending = false
-	stamp := stampOf(path)
-	if stamp == last.stamp {
-		l.files[path] = last
+// publishChanges publishes the files changed since the last publish, if any.
+func (l *changeLimiter) publishChanges() {
+	if len(l.files) == 0 {
 		return
 	}
-	l.files[path] = fileChange{timestamp: l.now(), stamp: stamp}
-	l.publish(path)
+	files := l.files
+	l.files, l.changes = nil, map[string]int{}
+	l.publish(files)
+}
+
+// mostChanged is the files changed most since the last publish, at most n,
+// most first. A tie goes to the first to change.
+func (l *changeLimiter) mostChanged(n int) []fileChanges {
+	most := make([]fileChanges, 0, len(l.files))
+	for _, path := range l.files {
+		most = append(most, fileChanges{path, l.changes[path]})
+	}
+	slices.SortStableFunc(most, func(a, b fileChanges) int { return b.changes - a.changes })
+	return most[:min(n, len(most))]
+}
+
+// describeChanges lists files and how many times each changed, relative to
+// root, for the log: "data/dev.db (101), src/a.ts (2)".
+func describeChanges(root string, files []fileChanges) string {
+	described := make([]string, len(files))
+	for i, f := range files {
+		name := f.path
+		if rel, err := filepath.Rel(root, f.path); err == nil {
+			name = rel
+		}
+		described[i] = fmt.Sprintf("%s (%d)", name, f.changes)
+	}
+	return strings.Join(described, ", ")
 }
 
 // close stops publishing, including from a window still waiting to end, so a
@@ -435,11 +532,22 @@ func Start(ctx context.Context, config WatchConfig) error {
 		return err
 	}
 	defer b.Close()
-	log.Info("watching", "backend", b.Name(), "recursive", b.Recursive())
+	window, err := devQuiet()
+	if err != nil {
+		log.Warn("ignoring SST_WATCHER_DEBOUNCE, using the default", "err", err, "debounce", window)
+	}
+	if quiet != 0 {
+		window = quiet
+	}
+	log.Info("watching", "backend", b.Name(), "recursive", b.Recursive(), "debounce", window)
 
-	limiter := newChangeLimiter(500*time.Millisecond, func(path string) {
-		bus.Publish(&FileChangedEvent{Path: path})
+	limiter := newChangeLimiter(window, func(paths []string) {
+		bus.Publish(&FilesChangedEvent{Paths: paths})
 	})
+	limiter.warn = func(over time.Duration, most []fileChanges) {
+		log.Warn("files keep changing, publishing them anyway", "over", over, "files", describeChanges(config.Root, most))
+		bus.Publish(&WarningEvent{Message: keepChanging})
+	}
 	defer limiter.close()
 	publishChange := limiter.change
 
@@ -474,7 +582,7 @@ func Start(ctx context.Context, config WatchConfig) error {
 
 			if publish && isWatchedPath(roots, path) && !isIgnored(config.Root, ignore, path) {
 				log.Info("discovered new file in directory", "path", path)
-				publishChange(path, true)
+				publishChange(path)
 			}
 
 			return nil
@@ -510,7 +618,7 @@ func watchLoop(
 	listed []string,
 	ignore []string,
 	watchTree func(path string, publish bool) error,
-	publishChange func(path string, discovered bool),
+	publishChange func(path string),
 ) error {
 	for {
 		select {
@@ -560,7 +668,7 @@ func watchLoop(
 				continue
 			}
 			log.Info("file event", "path", event.Name, "op", event.Op)
-			publishChange(event.Name, false)
+			publishChange(event.Name)
 		case err, ok := <-errs:
 			if !ok {
 				return nil

@@ -40,7 +40,7 @@ func TestReloadDoesNotDropARunningInvocation(t *testing.T) {
 		reply <- err
 	}()
 	<-running
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	time.Sleep(200 * time.Millisecond)
 	close(release)
 
@@ -81,7 +81,7 @@ func TestReloadStartsWorkersOnlyForWhatIsInvoked(t *testing.T) {
 		reboots[i] = b.reboots.Load()
 	}
 
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	time.Sleep(500 * time.Millisecond)
 	if started := h.runtime.starts.Load() - before; started != 1 {
 		t.Fatalf("one save started %d workers for %d environments, want 1, for the one invoked last", started, len(bridges))
@@ -137,7 +137,7 @@ func TestReloadReplacesAWorkerOnceItsDone(t *testing.T) {
 	}()
 	<-running
 	before := h.runtime.starts.Load()
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	time.Sleep(200 * time.Millisecond)
 	if started := h.runtime.starts.Load() - before; started != 0 {
 		t.Fatalf("started %d workers while the worker ran its invocation, want it left to finish", started)
@@ -186,7 +186,7 @@ func TestReloadReplacesAWorkerAtItsDeadline(t *testing.T) {
 		hung <- err
 	}()
 	<-running
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	if err := <-hung; err != errNoReply {
 		t.Fatalf("the invocation that hangs ended with %v, want %v", err, errNoReply)
 	}
@@ -227,7 +227,7 @@ func TestReloadReplacesBusyWorkersOnlyForWhatIsInvoked(t *testing.T) {
 		<-running
 	}
 	before := h.runtime.starts.Load()
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	time.Sleep(200 * time.Millisecond)
 	close(release)
 	for range bridges {
@@ -260,7 +260,7 @@ func TestReloadDoesNotHandAnInvocationToAStoppedWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := h.runtime.starts.Load()
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	for deadline := time.Now().Add(5 * time.Second); h.runtime.starts.Load() == before; time.Sleep(10 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			t.Fatal("the worker wasn't started again after the rebuild")
@@ -299,7 +299,7 @@ func TestReloadReplacesAWorkerWithoutADeadline(t *testing.T) {
 		hung <- err
 	}()
 	<-running
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	if err := <-hung; err != errNoReply {
 		t.Fatalf("the invocation that hangs ended with %v, want %v", err, errNoReply)
 	}
@@ -330,7 +330,7 @@ func TestReloadStartsWorkersOnlyForTheFunctionsInvokedLast(t *testing.T) {
 	}
 	before := h.runtime.starts.Load()
 
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/shared.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/shared.ts"}})
 	time.Sleep(500 * time.Millisecond)
 	if started := h.runtime.starts.Load() - before; started != startAtOnce {
 		t.Fatalf("a change to %d functions started %d workers at once, want %d", functions, started, startAtOnce)
@@ -432,7 +432,7 @@ func TestReloadLeavesOutTheInitErrorOfAStoppedWorker(t *testing.T) {
 	errs := bus.Subscribe(&FunctionErrorEvent{})
 	defer bus.Unsubscribe(errs)
 
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	time.Sleep(500 * time.Millisecond)
 	if got, err := b.invoke("second"); err != nil || got != "echo second" {
 		t.Fatalf("got %q, %v, want %q", got, err, "echo second")
@@ -462,7 +462,7 @@ func TestReloadLeavesOutTheInitErrorOfAStoppedWorkerReportedLate(t *testing.T) {
 			errs := bus.Subscribe(&FunctionErrorEvent{})
 			defer bus.Unsubscribe(errs)
 
-			bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+			bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 			time.Sleep(900 * time.Millisecond)
 			if got, err := b.invoke("second"); err != nil || got != "echo second" {
 				t.Fatalf("got %q, %v, want %q", got, err, "echo second")
@@ -491,7 +491,7 @@ func TestReloadDoesNotHandAStoppedWorkerAnInvocation(t *testing.T) {
 	stopped := h.runtime.started[0]
 	h.runtime.startedMu.Unlock()
 
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	time.Sleep(500 * time.Millisecond)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -539,7 +539,7 @@ func TestReloadAfterAFailedBuild(t *testing.T) {
 	defer bus.Unsubscribe(builds)
 	saved := func(what string, wantFailed bool) {
 		t.Helper()
-		bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+		bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 		select {
 		case evt := <-builds:
 			if errs := evt.(*FunctionBuildEvent).Errors; (len(errs) > 0) != wantFailed {

@@ -278,6 +278,12 @@ func CmdMosaic(c *cli.Cli) error {
 			return err
 		}
 		multiEnv := paneEnv(c.Env(), server.URL(), p.Stage())
+		// The SST pane warns about an SST_WATCHER_DEBOUNCE that can't be read.
+		// c.Env() is from before the project's .env was loaded, so the value is
+		// passed on, clipped again for the reason paneEnv gives.
+		if value, ok := os.LookupEnv("SST_WATCHER_DEBOUNCE"); ok {
+			multiEnv = slices.Clip(append(multiEnv, "SST_WATCHER_DEBOUNCE="+value))
+		}
 		serverURL := server.URL()
 		_, hasAWS := p.Providers()["aws"]
 		showWorkers := p.Home() == "cloudflare" && !hasAWS

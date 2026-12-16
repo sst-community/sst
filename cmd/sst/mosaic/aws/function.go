@@ -297,7 +297,7 @@ func function(ctx context.Context, input input) {
 			}
 		}()
 	}
-	evts := bus.Subscribe(&watcher.FileChangedEvent{}, &project.CompleteEvent{}, &runtime.BuildInput{})
+	evts := bus.Subscribe(&watcher.FilesChangedEvent{}, &project.CompleteEvent{}, &runtime.BuildInput{})
 
 	// stale is whether a worker's request comes from a start of its process that
 	// sst dev stopped, or that another replaced. What it sends isn't the
@@ -1105,9 +1105,11 @@ func function(ctx context.Context, input input) {
 				restartAfterBuild(func(functionID string) bool { return !failed[functionID] })
 			case *runtime.BuildInput:
 				targets[evt.FunctionID] = evt
-			case *watcher.FileChangedEvent:
-				log.Info("checking if code needs to be rebuilt", "file", evt.Path)
-				changed[evt.Path] = true
+			case *watcher.FilesChangedEvent:
+				log.Info("checking if code needs to be rebuilt", "files", len(evt.Paths))
+				for _, path := range evt.Paths {
+					changed[path] = true
+				}
 				if rebuildChanged == nil {
 					rebuildChanged = time.After(rebuildDelay)
 				}
@@ -1155,8 +1157,10 @@ func reusableBuild(build *runtime.BuildOutput, handlerBuilt bool) bool {
 	return !handlerBuilt || handlerFileExists(build)
 }
 
-// How long after a file changes the functions that use it are built again. The
-// files that change in that time are taken together.
+// How long after the watcher reports changed files the functions that use them
+// are built again. The watcher already waits for the files to stop changing:
+// this only takes together reports that come closer, as with a short
+// SST_WATCHER_DEBOUNCE.
 const rebuildDelay = 100 * time.Millisecond
 
 // longestInvocation is how long a worker running an invocation through a

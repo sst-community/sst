@@ -23,6 +23,7 @@ import (
 	"github.com/sst/sst/v3/cmd/sst/mosaic/deployer"
 	"github.com/sst/sst/v3/cmd/sst/mosaic/socket"
 	"github.com/sst/sst/v3/cmd/sst/mosaic/ui/common"
+	"github.com/sst/sst/v3/cmd/sst/mosaic/watcher"
 	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/global"
 	"github.com/sst/sst/v3/pkg/journal"
@@ -314,6 +315,9 @@ func (u *UI) Event(unknown interface{}) {
 		u.printEvent(TEXT_WARNING, "Warning", evt.Message)
 
 	case *socket.WarningEvent:
+		u.printEvent(TEXT_WARNING, "Warning", evt.Message)
+
+	case *watcher.WarningEvent:
 		u.printEvent(TEXT_WARNING, "Warning", evt.Message)
 
 	case *project.StackCommandEvent:
