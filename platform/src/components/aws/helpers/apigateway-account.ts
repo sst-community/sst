@@ -1,9 +1,11 @@
 import { getPartitionOutput, apigateway, iam } from "@pulumi/aws";
 import {
   ComponentResourceOptions,
+  Output,
   ProviderResource,
   jsonStringify,
   interpolate,
+  output,
 } from "@pulumi/pulumi";
 import { $print } from "../../component";
 import { lazy } from "../../../util/lazy";
@@ -30,13 +32,34 @@ function useAccountRead(namePrefix: string, opts: ComponentResourceOptions) {
   return account;
 }
 
-let cloudWatchRole: iam.Role | undefined;
+// IAM role names are account-wide, so every app, stage and region in an
+// account uses this one role. The API Gateway setting that points at it can
+// be cleared by other stacks in a shared account; when that happens, the
+// next deploy finds the role by name and points the setting at it again,
+// instead of creating another role each time.
+const CLOUDWATCH_ROLE_NAME = "sst-APIGatewayPushToCloudWatchLogsRole";
 
-function useCloudWatchRole(opts: ComponentResourceOptions) {
+let cloudWatchRoleArn: Output<string> | undefined;
+
+function useCloudWatchRoleArn(opts: ComponentResourceOptions) {
+  cloudWatchRoleArn ??= output(
+    iam
+      .getRole({ name: CLOUDWATCH_ROLE_NAME }, { provider: opts.provider })
+      .then(
+        (role) => role.arn,
+        // Not found (or not readable): create it.
+        () => undefined,
+      ),
+  ).apply((arn) => (arn ? output(arn) : createCloudWatchRole(opts).arn));
+  return cloudWatchRoleArn;
+}
+
+function createCloudWatchRole(opts: ComponentResourceOptions) {
   const partition = getPartitionOutput(undefined, opts).partition;
-  cloudWatchRole ??= new iam.Role(
+  return new iam.Role(
     `APIGatewayPushToCloudWatchLogsRole`,
     {
+      name: CLOUDWATCH_ROLE_NAME,
       assumeRolePolicy: jsonStringify({
         Version: "2012-10-17",
         Statement: [
@@ -55,7 +78,6 @@ function useCloudWatchRole(opts: ComponentResourceOptions) {
     },
     { retainOnDelete: true, provider: opts.provider },
   );
-  return cloudWatchRole;
 }
 
 export function setupApiGatewayAccount(
@@ -70,7 +92,7 @@ export function setupApiGatewayAccount(
     return new apigateway.Account(
       `${namePrefix}APIGatewayAccountSetup`,
       {
-        cloudwatchRoleArn: useCloudWatchRole(opts).arn,
+        cloudwatchRoleArn: useCloudWatchRoleArn(opts),
       },
       { retainOnDelete: true, provider: opts.provider },
     );
