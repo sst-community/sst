@@ -562,6 +562,84 @@ func TestCopyWorkspacePackagesForContainer(t *testing.T) {
 		}
 	})
 
+	// mkSrcMember creates a member with a src layout at dir (relative to the
+	// setup's tmp root) whose package is named after the directory, and puts
+	// the module buildPackage unpacks from its sdist at the root of the build
+	// context: src/<name> of the sdist becomes <name>.
+	mkSrcMember := func(t *testing.T, info *projectInfo, outDir, dir string) string {
+		name := filepath.Base(dir)
+		mkMember(t, info, dir, name)
+		module := filepath.Join(info.ProjectRoot, dir, "src", name)
+		if err := os.MkdirAll(module, 0755); err != nil {
+			t.Fatalf("failed to create module dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(module, "__init__.py"), []byte("VALUE = 1\n"), 0644); err != nil {
+			t.Fatalf("failed to write module: %v", err)
+		}
+		if err := os.MkdirAll(filepath.Join(outDir, name), 0755); err != nil {
+			t.Fatalf("failed to create unpacked module dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(outDir, name, "__init__.py"), []byte("VALUE = 1\n"), 0644); err != nil {
+			t.Fatalf("failed to write unpacked module: %v", err)
+		}
+		return filepath.Join(outDir, name)
+	}
+
+	t.Run("member named after its package with a src layout gets its project files", func(t *testing.T) {
+		input, info, outDir := setup(t, "./shared\n")
+		dest := mkSrcMember(t, info, outDir, "repo/projects/app/shared")
+
+		if err := copyWorkspacePackagesForContainer(input, info); err != nil {
+			t.Fatalf("copyWorkspacePackagesForContainer failed: %v", err)
+		}
+		if got := readRequirements(t, outDir); got != "./shared\n" {
+			t.Errorf("requirements.txt = %q, want %q", got, "./shared\n")
+		}
+		for _, file := range []string{"pyproject.toml", "src/shared/__init__.py", "__init__.py"} {
+			if _, err := os.Stat(filepath.Join(dest, file)); err != nil {
+				t.Errorf("shared/%s should be in the build context: %v", file, err)
+			}
+		}
+	})
+
+	t.Run("re-homed member named after its package with a src layout gets its project files", func(t *testing.T) {
+		input, info, outDir := setup(t, "../../lib\n")
+		// The setup's member has package "shared"; use one named after its directory.
+		if err := os.RemoveAll(filepath.Join(info.ProjectRoot, "repo", "lib")); err != nil {
+			t.Fatal(err)
+		}
+		dest := mkSrcMember(t, info, outDir, "repo/lib")
+
+		if err := copyWorkspacePackagesForContainer(input, info); err != nil {
+			t.Fatalf("copyWorkspacePackagesForContainer failed: %v", err)
+		}
+		if got := readRequirements(t, outDir); got != "./lib\n" {
+			t.Errorf("requirements.txt = %q, want %q", got, "./lib\n")
+		}
+		for _, file := range []string{"pyproject.toml", "src/lib/__init__.py"} {
+			if _, err := os.Stat(filepath.Join(dest, file)); err != nil {
+				t.Errorf("lib/%s should be in the build context: %v", file, err)
+			}
+		}
+	})
+
+	t.Run("function source at the path of a src-layout member named after its package still fails the build", func(t *testing.T) {
+		input, info, outDir := setup(t, "../../lib\n")
+		if err := os.RemoveAll(filepath.Join(info.ProjectRoot, "repo", "lib")); err != nil {
+			t.Fatal(err)
+		}
+		dest := mkSrcMember(t, info, outDir, "repo/lib")
+		// copySourceFilesSimple also put the function's handler there.
+		if err := os.WriteFile(filepath.Join(dest, "handler.py"), []byte(""), 0644); err != nil {
+			t.Fatalf("failed to write handler: %v", err)
+		}
+
+		err := copyWorkspacePackagesForContainer(input, info)
+		if err == nil || !strings.Contains(err.Error(), "already holds other files") {
+			t.Fatalf("expected the error about other files at ./lib, got: %v", err)
+		}
+	})
+
 	t.Run("re-homed member next to a different Python project fails the build", func(t *testing.T) {
 		input, info, outDir := setup(t, "../../lib\n")
 		if err := os.MkdirAll(filepath.Join(outDir, "lib"), 0755); err != nil {

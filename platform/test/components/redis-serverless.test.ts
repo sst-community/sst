@@ -34,6 +34,7 @@ pulumi.runtime.setMocks(
         id: args.name + "_id",
         state: {
           ...args.inputs,
+          arn: `arn:aws:elasticache:us-east-1:123456789012:serverlesscache:${args.name}`,
           endpoints: [{ address: "cache.example.com", port: 6379 }],
         },
       };
@@ -196,6 +197,92 @@ describe("Redis serverless", function () {
     expect(cache.inputs.cacheUsageLimits.ecpuPerSeconds[0]).toMatchObject({
       minimum: 2000,
       maximum: 9000,
+    });
+  });
+
+  describe("public", function () {
+    function value<T>(o: pulumi.Output<T>) {
+      return new Promise<T>((resolve) => o.apply(resolve));
+    }
+
+    it("creates a public Valkey 9 cache with IAM auth and no VPC", async () => {
+      const redis = new Redis("Pub", { serverless: { public: true } });
+      await settle();
+      const [cache] = ofType("aws:elasticache/serverlessCache:ServerlessCache");
+      expect(cache.inputs.connectionType).toBe("public");
+      expect(cache.inputs.engine).toBe("valkey");
+      expect(cache.inputs.majorEngineVersion).toBe("9");
+      expect(cache.inputs.userGroupId).toBe("default.iam-user-group");
+      expect(cache.inputs.subnetIds).toBeUndefined();
+      expect(cache.inputs.securityGroupIds).toBeUndefined();
+      expect(ofType("aws:elasticache/user:User")).toHaveLength(0);
+      expect(ofType("aws:elasticache/userGroup:UserGroup")).toHaveLength(0);
+      expect(redis.password).toBeUndefined();
+      expect(await value(redis.username)).toBe("default.iam-user");
+    });
+
+    it("links the cache name and the permission to connect", async () => {
+      const redis = new Redis("PubLink", { serverless: { public: true } });
+      await settle();
+      const link = redis.getSSTLink() as any;
+      expect(Object.keys(link.properties).sort()).toEqual([
+        "cacheName",
+        "host",
+        "port",
+        "username",
+      ]);
+      expect(link.include).toHaveLength(1);
+      const [include] = link.include;
+      expect(include.type).toBe("aws.permission");
+      expect(include.actions).toEqual(["elasticache:Connect"]);
+      const resources = await Promise.all(
+        include.resources.map((r: pulumi.Output<string>) => value(r)),
+      );
+      expect(resources).toEqual([
+        "arn:aws:elasticache:us-east-1:123456789012:serverlesscache:PubLinkServerlessCache",
+        "arn:aws:elasticache:us-east-1:123456789012:user:default.iam-user",
+      ]);
+    });
+
+    it("keeps a VPC cache on the default connection type with no permission", async () => {
+      const redis = new Redis("Vpc", { vpc, serverless: true });
+      await settle();
+      const [cache] = ofType("aws:elasticache/serverlessCache:ServerlessCache");
+      expect(cache.inputs.connectionType).toBeUndefined();
+      expect(redis.cacheName).toBeUndefined();
+      expect((redis.getSSTLink() as any).include).toBeUndefined();
+      expect(await value(redis.username)).toBe("default");
+    });
+
+    it("accepts a later Valkey version", async () => {
+      new Redis("PubV", {
+        engine: "valkey",
+        version: "9.1",
+        serverless: { public: true },
+      });
+      await settle();
+      const [cache] = ofType("aws:elasticache/serverlessCache:ServerlessCache");
+      expect(cache.inputs.majorEngineVersion).toBe("9");
+    });
+
+    it("throws with a vpc", () => {
+      expect(
+        () => new Redis("PubVpc", { vpc, serverless: { public: true } }),
+      ).toThrow(/can't be used with a `vpc`/);
+    });
+
+    it("throws with a password", () => {
+      expect(
+        () =>
+          new Redis("PubPw", { serverless: { public: true, password: true } }),
+      ).toThrow(/has no password/);
+    });
+
+    it("throws without a vpc when it's not public", () => {
+      expect(() => new Redis("NoVpc", { serverless: true })).toThrow(
+        /needs a `vpc`/,
+      );
+      expect(() => new Redis("NoVpcPlain", {})).toThrow(/needs a `vpc`/);
     });
   });
 });
