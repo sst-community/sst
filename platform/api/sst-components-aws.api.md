@@ -2178,7 +2178,7 @@ export interface FunctionArgs extends ComponentArgs<typeof parts> {
     policies?: Input<string[]>;
     python?: FunctionPythonArgs;
     retries?: number;
-    runtime?: "nodejs18.x" | "nodejs20.x" | "nodejs22.x" | "nodejs24.x" | "nodejs26.x" | "go" | "rust" | "provided.al2" | "provided.al2023" | "python3.9" | "python3.10" | "python3.11" | "python3.12" | "python3.13" | "python3.14" | Runtime;
+    runtime?: "nodejs18.x" | "nodejs20.x" | "nodejs22.x" | "nodejs24.x" | "nodejs26.x" | "go" | "rust" | "provided.al2" | "provided.al2023" | "python3.9" | "python3.10" | "python3.11" | "python3.12" | "python3.13" | "python3.14" | "python3.15" | Runtime;
     // @internal (undocumented)
     _skipHint?: boolean;
     // @internal (undocumented)
