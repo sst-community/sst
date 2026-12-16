@@ -665,7 +665,7 @@ describe("services, sites and nodes", () => {
     it("notes each read of a Cdn's, with its waiter", () => {
       const text = `const cdn = new sst.aws.Cdn("C", { origins: [] });\nnew aws.ssm.Parameter("P", { value: cdn.nodes.distribution.arn });\nf(cdn.nodes["distribution"]);\nconst { distribution } = cdn.nodes;\ncdn.nodes.distribution.apply((d) => d.arn);`;
       const out = config(text);
-      const note = `\`Cdn\`'s \`nodes.distribution\` ${given} Its \`url\` still waits. Give what needs it deployed \`dependsOn: [cdn.nodes.waiter]\``;
+      const note = `\`Cdn\`'s \`nodes.distribution\` ${given} Its \`url\` still waits. Give what needs it deployed \`dependsOn: cdn.nodes.waiter\``;
       expect(out.notes).toEqual([
         note,
         note,
@@ -691,12 +691,12 @@ describe("services, sites and nodes", () => {
         `const router = new sst.aws.Router("R");\nrouter.nodes.cdn.nodes.distribution.arn;\nconst cdn = router.nodes.cdn;\ncdn.nodes.distribution.id;\nconst site = new sst.aws.StaticSite("S", { path: "web" });\nsite.nodes.cdn?.nodes.distribution.arn;\nconst next = new sst.aws.Nextjs("N");\nnext.nodes.cdn!.nodes.distribution.arn;`,
       );
       const router = (waiter: string) =>
-        `\`Router\`'s \`nodes.cdn.nodes.distribution\` ${given} Its \`distributionID\` and \`url\` still wait. Give what needs it deployed \`dependsOn: [${waiter}]\``;
+        `\`Router\`'s \`nodes.cdn.nodes.distribution\` ${given} Its \`distributionID\` and \`url\` still wait. Give what needs it deployed \`dependsOn: ${waiter}\``;
       expect(out.notes).toEqual([
         router("router.nodes.cdn.nodes.waiter"),
         router("cdn.nodes.waiter"),
-        `\`StaticSite\`'s \`nodes.cdn.nodes.distribution\` ${given} Give what needs it deployed \`dependsOn: [site.nodes.cdn?.nodes.waiter]\``,
-        `\`Nextjs\`'s \`nodes.cdn.nodes.distribution\` ${given} Give what needs it deployed \`dependsOn: [next.nodes.cdn!.nodes.waiter]\``,
+        `\`StaticSite\`'s \`nodes.cdn.nodes.distribution\` ${given} Give what needs it deployed \`dependsOn: site.nodes.cdn?.nodes.waiter\``,
+        `\`Nextjs\`'s \`nodes.cdn.nodes.distribution\` ${given} Give what needs it deployed \`dependsOn: next.nodes.cdn!.nodes.waiter\``,
       ]);
     });
 
@@ -705,7 +705,7 @@ describe("services, sites and nodes", () => {
         `export function alarm(cdn: any) {\n  return cdn.nodes.distribution.id;\n}`,
       );
       expect(out.notes).toEqual([
-        `If this is a \`Cdn\`'s \`nodes.distribution\`, it ${given} Give what needs it deployed \`dependsOn: [cdn.nodes.waiter]\``,
+        `If this is a \`Cdn\`'s \`nodes.distribution\`, it ${given} Give what needs it deployed \`dependsOn: cdn.nodes.waiter\``,
       ]);
     });
 

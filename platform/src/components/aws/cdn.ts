@@ -24,7 +24,7 @@ import { type DomainArgs, domainOf } from "./helpers/domain";
 const parts = {
   /**
    * The Amazon CloudFront distribution, as soon as it's created. Something of yours
-   * that needs it deployed waits for the `waiter`: `dependsOn: [cdn.nodes.waiter]`.
+   * that needs it deployed waits for the `waiter`: `dependsOn: cdn.nodes.waiter`.
    */
   distribution: cloudfront.Distribution,
   /**
@@ -203,7 +203,7 @@ export interface CdnArgs extends ComponentArgs<typeof parts> {
    * SST's components take from it, like a router's ID and the routes,
    * invalidations and permissions of what it serves. Something of yours that
    * reads `nodes.distribution` gets it as soon as it's created: to have it wait,
-   * give it `dependsOn: [cdn.nodes.waiter]`.
+   * give it `dependsOn: cdn.nodes.waiter`.
    * @default Waited for when it's created, not after a change
    */
   wait?: boolean;
@@ -294,7 +294,7 @@ export function cdnDomain(
  *   `Cdn` it was an output of it, given once the distribution was deployed, as `wait`
  *   says. The `url`, and what SST's components read from the distribution, still wait
  *   for that; something of yours that needs it deployed has
- *   `dependsOn: [cdn.nodes.waiter]`.
+ *   `dependsOn: cdn.nodes.waiter`.
  * - `transform` also takes the `waiter`, the `certificate` and the `redirect`.
  * - `domain.dns` is an adapter SST 5's components use, from `sst.aws.dns()`,
  *   `sst.cloudflare.dns()` or `sst.vercel.dns()`. An object written by hand for

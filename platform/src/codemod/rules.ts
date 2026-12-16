@@ -1258,7 +1258,7 @@ export const rules: Rule[] = [
       )
         nodes = node.initializer;
       if (!nodes || !ts.isPropertyAccessExpression(nodes)) return;
-      const waiter = `dependsOn: [${ctx.text(nodes)}.waiter]`;
+      const waiter = `dependsOn: ${ctx.text(nodes)}.waiter`;
       const given =
         "is given as soon as the distribution is created. SST 4's was given once it was deployed, as `wait` says, so what read it waited for that";
 
