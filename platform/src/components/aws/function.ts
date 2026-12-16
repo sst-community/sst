@@ -185,7 +185,7 @@ export interface FunctionPermissionArgs {
    */
   actions: string[];
   /**
-   * The resourcess specified using the [IAM ARN format](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html).
+   * The resources specified using the [IAM ARN format](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_identifiers.html).
    * @example
    * ```js
    * {
