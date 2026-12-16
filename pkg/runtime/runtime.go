@@ -11,6 +11,9 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	goruntime "runtime"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,7 +37,8 @@ import (
 //     run from that folder.
 //   - Run starts a worker that asks for the function's invocations from the
 //     Lambda runtime API at input.Server, with input.Env in its environment,
-//     and of the CLI's only what it needs, like PATH, never its AWS_*
+//     which has the CLI's PATH and HOME (Collection.Run adds them), and of the
+//     rest of the CLI's environment only what it needs, never its AWS_*
 //     variables. input.Server is a host and port, as AWS_LAMBDA_RUNTIME_API is
 //     in Lambda, followed by the worker's path.
 //   - A Worker's Logs is what it prints, and ends when it exits. Stop stops it,
@@ -372,6 +376,10 @@ func (c *Collection) Run(ctx context.Context, input *RunInput) (Worker, error) {
 	runtime, ok := c.forFunction(input.Runtime, input.FunctionID)
 	input.Env = append(input.Env, "SST_LIVE=true")
 	input.Env = append(input.Env, "SST_DEV=true")
+	// The stub leaves out Lambda's PATH, and with it a PATH set in the
+	// function's environment, and Lambda sets no HOME, so the worker gets this
+	// machine's, for the programs its code starts
+	input.Env = withLocal(input.Env, "PATH", "HOME")
 	if !ok {
 		return nil, fmt.Errorf("runtime not found")
 	}
@@ -392,4 +400,27 @@ func (c *Collection) ShouldRebuild(runtime string, functionID string, file strin
 func (c *Collection) AddTarget(input *BuildInput) {
 	input.CfgPath = c.cfgPath
 	c.targets[input.FunctionID] = input
+}
+
+// withLocal adds each of names that env doesn't set, with this process's
+// value. On Windows a name is the same in any case, and PATH is often Path.
+func withLocal(env []string, names ...string) []string {
+	return withValues(env, os.LookupEnv, goruntime.GOOS == "windows", names...)
+}
+
+func withValues(env []string, lookup func(string) (string, bool), anyCase bool, names ...string) []string {
+	for _, name := range names {
+		value, ok := lookup(name)
+		if !ok {
+			continue
+		}
+		set := slices.ContainsFunc(env, func(e string) bool {
+			key, _, _ := strings.Cut(e, "=")
+			return key == name || anyCase && strings.EqualFold(key, name)
+		})
+		if !set {
+			env = append(env, name+"="+value)
+		}
+	}
+	return env
 }

@@ -317,6 +317,7 @@ func (p *Project) run(ctx context.Context, input *StackInput) error {
 			Project:   p.app.Name,
 			Stack:     p.app.Stage,
 			Dir:       workdir.Backend(),
+			Report:    flag.SST_PULUMI_JOURNALING_LOGS,
 		})
 		if err != nil {
 			return err
@@ -464,7 +465,9 @@ func (p *Project) run(ctx context.Context, input *StackInput) error {
 	// The preview and the update each report an advisory policy
 	advisories := map[string]bool{}
 
-	partial := make(chan int, 1000)
+	// A request for a push, not a queue of them: a push reads the state as it
+	// is when it runs, so one pending covers every request made meanwhile
+	partial := make(chan int, 1)
 	// Not ended by an interrupt: pushes go on while Pulumi winds down
 	partialContext, partialCancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer partialCancel()
@@ -713,7 +716,7 @@ loop:
 		}
 
 		if input.Command != "diff" && (event.ResOutputsEvent != nil || event.CancelEvent != nil || event.SummaryEvent != nil) {
-			partial <- 1
+			requestPartial(partial)
 		}
 
 		for _, field := range getNotNilFields(event) {
@@ -976,6 +979,15 @@ func pushPartials(interrupted <-chan struct{}, stopped <-chan struct{}, requests
 		case <-time.After(time.Second * 5):
 		}
 		push()
+	}
+}
+
+// requestPartial asks for a push of the state. It never waits on a push, so
+// the events reach the UI as Pulumi writes them rather than one push at a time.
+func requestPartial(requests chan<- int) {
+	select {
+	case requests <- 1:
+	default:
 	}
 }
 

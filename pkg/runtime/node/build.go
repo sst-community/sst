@@ -353,7 +353,7 @@ func installNodeModules(log *slog.Logger, out string, projectDir string, install
 	}
 	outFile.Close()
 
-	cmd := append(npmInstallArgs(properties.Architecture, installPackages), extraArgs...)
+	cmd := append(npmInstallArgs(properties.Architecture), extraArgs...)
 	proc := process.Command("npm", cmd...)
 	proc.Dir = out
 	log.Info("running npm", "cmd", cmd)
@@ -636,20 +636,22 @@ func resolveCatalogEntry(pkg string, version string, source catalogSource) (stri
 // npmInstallArgs returns the arguments of the npm install that fetches the packages
 // of a Lambda function for its target platform. It uses --os/--cpu (npm 9.9+):
 // npm 12 rejects the legacy --platform/--arch flags as unknown.
-func npmInstallArgs(architecture string, installPackages []string) []string {
+//
+// Lambda runs on glibc. A package with native binaries often has one for glibc and
+// one for musl, and says which in its "libc" field. Off Linux npm can't tell the
+// libc and skips both, so the function starts without its binary. --libc picks the
+// glibc one.
+func npmInstallArgs(architecture string) []string {
 	cpu := "x64"
 	if architecture == "arm64" {
 		cpu = "arm64"
 	}
-	args := []string{
+	return []string{
 		"install",
 		// npm will refuse to install packages if platform does not match
 		"--force",
 		"--os=linux",
 		"--cpu=" + cpu,
+		"--libc=glibc",
 	}
-	if slices.Contains(installPackages, "sharp") {
-		args = append(args, "--libc=glibc")
-	}
-	return args
 }

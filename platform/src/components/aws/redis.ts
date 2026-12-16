@@ -16,6 +16,12 @@ import { toGBs } from "../size.js";
 import { VisibleError } from "../error.js";
 import { DevCommand } from "../experimental/dev-command.js";
 import { Redis as RedisV1 } from "./redis-v1";
+import { permission } from "./permission.js";
+
+// The user and the user group that ElastiCache manages for IAM authentication. A cache
+// with a public endpoint only takes users that authenticate with IAM.
+const IAM_USER = "default.iam-user";
+const IAM_USER_GROUP = "default.iam-user-group";
 
 export interface RedisArgs {
   /**
@@ -28,13 +34,14 @@ export interface RedisArgs {
    * Changing the engine will cause the database to be destroyed and recreated.
    * :::
    *
-   * @default `"redis"`
+   * @default `"redis"`, or `"valkey"` with `serverless.public`
    */
   engine?: Input<"redis" | "valkey">;
   /**
    * The version of Redis.
    *
    * The default is `"7.1"` for the `"redis"` engine and `"7.2"` for the `"valkey"` engine.
+   * With `serverless.public` it is `"9"`.
    *
    * Check out the [supported versions](https://docs.aws.amazon.com/AmazonElastiCache/latest/red-ug/supported-engine-versions.html).
    *
@@ -43,7 +50,7 @@ export interface RedisArgs {
    * causing downtime. Learn more about [upgrading databases](/docs/upgrade-aws-databases/).
    * :::
    *
-   * @default `"7.1"` for Redis, `"7.2"` for Valkey
+   * @default `"7.1"` for Redis, `"7.2"` for Valkey, `"9"` with `serverless.public`
    * @example
    * ```js
    * {
@@ -145,12 +152,24 @@ export interface RedisArgs {
    * `Redis.get` only works with provisioned clusters.
    * :::
    *
+   * With `public: true` the cache has a public endpoint and no VPC. It then uses IAM
+   * authentication instead of a password.
+   *
    * @default `false`
    * @example
    * Use the default limits.
    * ```js
    * {
    *   serverless: true
+   * }
+   * ```
+   *
+   * Give the cache a public endpoint, so it needs no VPC.
+   * ```js
+   * {
+   *   serverless: {
+   *     public: true
+   *   }
    * }
    * ```
    *
@@ -167,6 +186,45 @@ export interface RedisArgs {
   serverless?:
     | boolean
     | {
+        /**
+         * Give the cache a [public endpoint](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/serverless-public-endpoints-chapter.html),
+         * so it can be reached over the internet and needs no VPC. Don't pass in a `vpc` with it.
+         *
+         * :::caution
+         * A public cache is reachable from anywhere. IAM authentication is the only thing
+         * that protects it, so be careful with who gets `elasticache:Connect` on it.
+         * :::
+         *
+         * A public cache needs the `"valkey"` engine and `version` 9 or later. These are the
+         * defaults when this is set, and another `engine` or a lower `version` fails with an
+         * error.
+         *
+         * Every connection uses TLS 1.3 and IAM authentication, there is no password. So
+         * `password` is off, and setting it to `true` fails with an error. Clients connect as
+         * the `default.iam-user` that ElastiCache manages, with a short-lived token that's signed
+         * with their AWS credentials as the password.
+         *
+         * Linked resources get `host`, `port`, `username` and `cacheName`, and the
+         * `elasticache:Connect` permission for the cache. Use the `cacheName` to sign the token,
+         * with [Valkey GLIDE](https://glide.valkey.io/) or the
+         * [Developer Toolkit for ElastiCache](https://github.com/aws/developer-toolkit-elasticache).
+         *
+         * :::danger
+         * This can't be changed for an existing cache. Turning it on or off replaces the cache,
+         * and its data is lost.
+         * :::
+         *
+         * @default `false`
+         * @example
+         * ```js
+         * {
+         *   serverless: {
+         *     public: true
+         *   }
+         * }
+         * ```
+         */
+        public?: boolean;
         /**
          * Protect the cache with a password. SST generates one for the `default` user and links
          * it as `password`, like a provisioned cluster. Without a password, anything that can
@@ -188,7 +246,9 @@ export interface RedisArgs {
          * that were linked before have to be deployed again.
          * :::
          *
-         * @default `true`
+         * This is off with `public`, where the cache uses IAM authentication instead.
+         *
+         * @default `true`, or `false` with `public`
          */
         password?: boolean;
         /**
@@ -238,7 +298,8 @@ export interface RedisArgs {
         }>;
       };
   /**
-   * The VPC to use for the Redis instance.
+   * The VPC to use for the Redis instance. This is required, unless `serverless.public` is
+   * set. A public serverless cache is not in a VPC, and passing one in fails with an error.
    *
    * @example
    * Create a VPC component.
@@ -266,7 +327,7 @@ export interface RedisArgs {
    * }
    * ```
    */
-  vpc:
+  vpc?:
     | Vpc
     | Input<{
         /**
@@ -395,6 +456,111 @@ interface RedisRef {
  * });
  * ```
  *
+ * #### Create a public serverless cache
+ *
+ * A serverless cache can have a [public endpoint](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/serverless-public-endpoints-chapter.html).
+ * Then it needs no VPC, and it's reachable from functions that aren't in one and from your
+ * local machine in `sst dev`.
+ *
+ * ```js title="sst.config.ts"
+ * const redis = new sst.aws.Redis("MyRedis", {
+ *   serverless: {
+ *     public: true
+ *   }
+ * });
+ * ```
+ *
+ * A public cache is different from one in a VPC in a few ways.
+ *
+ * - It's not in a VPC, so don't pass in a `vpc`.
+ * - It uses the Valkey engine, version 9 or later. That's the default here.
+ * - It has no password. Every connection uses TLS 1.3 and
+ *   [IAM authentication](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/connecting-public-endpoint.html),
+ *   where the password is a short-lived token that's signed with AWS credentials.
+ * - It can't be turned into a cache in a VPC later, or the other way around. Changing
+ *   `public` replaces the cache.
+ *
+ * :::caution
+ * A public cache is reachable from anywhere. IAM authentication is the only thing that
+ * protects it.
+ * :::
+ *
+ * #### Connect to a public cache
+ *
+ * Link the cache to a function. It doesn't need to be in a VPC.
+ *
+ * ```ts title="sst.config.ts" {3}
+ * new sst.aws.Function("MyFunction", {
+ *   handler: "index.handler",
+ *   link: [redis]
+ * });
+ * ```
+ *
+ * The link gives the function the `elasticache:Connect` permission for the cache, and the
+ * `cacheName` to sign a token with. Here we sign it with the
+ * [Developer Toolkit for ElastiCache](https://github.com/aws/developer-toolkit-elasticache)
+ * and connect with `ioredis`.
+ *
+ * ```ts title="index.ts" {5-8,19,20}
+ * import { Resource } from "sst";
+ * import { Cluster } from "ioredis";
+ * import { generateIamAuthToken } from "@aws/developer-toolkit-elasticache";
+ *
+ * const token = await generateIamAuthToken({
+ *   serverlessCacheName: Resource.MyRedis.cacheName,
+ *   userId: Resource.MyRedis.username
+ * });
+ *
+ * const client = new Cluster(
+ *   [{
+ *     host: Resource.MyRedis.host,
+ *     port: Resource.MyRedis.port
+ *   }],
+ *   {
+ *     dnsLookup: (address, callback) => callback(null, address),
+ *     redisOptions: {
+ *       tls: {},
+ *       username: Resource.MyRedis.username,
+ *       password: token
+ *     }
+ *   }
+ * );
+ * ```
+ *
+ * The `dnsLookup` makes `ioredis` connect to the nodes by their hostname, which is what the
+ * TLS certificate is for.
+ *
+ * A token lasts 15 minutes. A connection that's open stays open, but a new one needs a token
+ * that hasn't expired. The [ioredis example](/docs/examples/#aws-redis-serverless-public-with-ioredis)
+ * makes a new client with a new token before that.
+ *
+ * Or use [Valkey GLIDE](https://glide.valkey.io/), which signs the token and refreshes it.
+ *
+ * ```ts title="index.ts" {8-13}
+ * import { Resource } from "sst";
+ * import { GlideClusterClient, ServiceType } from "@valkey/valkey-glide";
+ *
+ * const client = await GlideClusterClient.createClient({
+ *   addresses: [{ host: Resource.MyRedis.host, port: Resource.MyRedis.port }],
+ *   useTLS: true,
+ *   credentials: {
+ *     username: Resource.MyRedis.username,
+ *     iamConfig: {
+ *       clusterName: Resource.MyRedis.cacheName,
+ *       service: ServiceType.Elasticache,
+ *       region: process.env.AWS_REGION!
+ *     }
+ *   }
+ * });
+ * ```
+ *
+ * GLIDE has a native binary, so it's installed in the function package with
+ * [`nodejs.install`](/docs/component/aws/function/#nodejs-install). Check out the
+ * [Valkey GLIDE example](/docs/examples/#aws-redis-serverless-public-with-valkey-glide).
+ *
+ * To connect from somewhere that isn't linked, allow `elasticache:Connect` on the cache and
+ * on the `default.iam-user` user in its IAM policy.
+ *
  * #### Link to a resource
  *
  * You can link your cluster to other resources, like a function or your Next.js app.
@@ -472,6 +638,8 @@ interface RedisRef {
  * The `maximum` limits cap what it can cost. Check out the
  * [ElastiCache Serverless pricing](https://aws.amazon.com/elasticache/pricing/).
  *
+ * A public endpoint doesn't cost extra. And without a VPC, there's no NAT gateway to pay for.
+ *
  * The above are rough estimates for _us-east-1_, check out the
  * [ElastiCache pricing](https://aws.amazon.com/elasticache/pricing/) for more details.
  */
@@ -479,6 +647,7 @@ export class Redis extends Component implements Link.Linkable {
   private cluster?: Output<elasticache.ReplicationGroup>;
   private serverlessCache?: elasticache.ServerlessCache;
   private _authToken?: Output<string>;
+  private isPublic = false;
   private dev?: {
     enabled: boolean;
     host: Output<string>;
@@ -501,10 +670,16 @@ export class Redis extends Component implements Link.Linkable {
     }
 
     registerVersion();
-    const engine = output(args.engine).apply((v) => v ?? "redis");
-    const version = all([engine, args.version]).apply(
-      ([engine, v]) => v ?? (engine === "redis" ? "7.1" : "7.2"),
+    const isPublic =
+      typeof args.serverless === "object" && args.serverless.public === true;
+    const engine = output(args.engine).apply(
+      (v) => v ?? (isPublic ? "valkey" : "redis"),
     );
+    const version = all([engine, args.version]).apply(([engine, v]) => {
+      if (v) return v;
+      if (isPublic) return "9";
+      return engine === "redis" ? "7.1" : "7.2";
+    });
 
     const dev = registerDev();
     if (dev?.enabled) {
@@ -517,6 +692,7 @@ export class Redis extends Component implements Link.Linkable {
     if (serverless) {
       const auth = serverless.password ? createServerlessAuth() : undefined;
       this._authToken = auth?.password;
+      this.isPublic = isPublic;
       this.serverlessCache = createServerlessCache(serverless, auth?.userGroup);
       return;
     }
@@ -614,6 +790,19 @@ Listening on "${dev.host}:${dev.port}"...`,
     }
 
     function normalizeVpc() {
+      // a public serverless cache is not in a VPC
+      if (isPublic) {
+        if (args.vpc)
+          throw new VisibleError(
+            `In the Redis component "${name}", \`serverless.public\` can't be used with a \`vpc\`. A public cache is not in a VPC, remove the \`vpc\`.`,
+          );
+        return undefined;
+      }
+      if (!args.vpc)
+        throw new VisibleError(
+          `The Redis component "${name}" needs a \`vpc\`. Only a serverless cache with \`serverless.public\` works without one.`,
+        );
+
       // "vpc" is a Vpc component
       if (args.vpc instanceof Vpc) {
         return output({
@@ -642,8 +831,12 @@ Listening on "${dev.host}:${dev.port}"...`,
       const v = args.serverless;
       if (!v) return undefined;
       const options = v === true ? {} : v;
+      if (options.public && options.password)
+        throw new VisibleError(
+          `In the Redis component "${name}", \`serverless.password\` can't be used with \`serverless.public\`. A public cache uses IAM authentication and has no password, remove \`password\`.`,
+        );
       return {
-        password: options.password ?? true,
+        password: options.password ?? !options.public,
         // The limits can be outputs, so flatten them before reading any value
         storage: output(options.storage)
           .apply((v) => all([v?.minimum, v?.maximum]))
@@ -726,7 +919,7 @@ Listening on "${dev.host}:${dev.port}"...`,
           `${name}SubnetGroup`,
           {
             description: "Managed by SST",
-            subnetIds: vpc.subnets,
+            subnetIds: vpc!.subnets,
           },
           { parent: self },
         ),
@@ -810,7 +1003,7 @@ Listening on "${dev.host}:${dev.port}"...`,
                 authToken,
                 subnetGroupName: subnetGroup.name,
                 parameterGroupName: parameterGroup.name,
-                securityGroupIds: vpc.securityGroups,
+                securityGroupIds: vpc!.securityGroups,
                 tags: {
                   "sst:component-version": _version.toString(),
                   "sst:ref:secret": secret.id,
@@ -873,9 +1066,19 @@ Listening on "${dev.host}:${dev.port}"...`,
           `${name}ServerlessCache`,
           {
             description: "Managed by SST",
-            engine,
+            engine: engine.apply((v) => {
+              if (isPublic && v !== "valkey")
+                throw new VisibleError(
+                  `In the Redis component "${name}", \`serverless.public\` needs the "valkey" engine, but \`engine\` is "${v}".`,
+                );
+              return v;
+            }),
             majorEngineVersion: version.apply((v) => {
               const major = v.split(".")[0];
+              if (isPublic && parseInt(major) < 9)
+                throw new VisibleError(
+                  `In the Redis component "${name}", \`serverless.public\` needs version 9 or later, but \`version\` is "${v}".`,
+                );
               if (parseInt(major) < 7)
                 throw new VisibleError(
                   `In the Redis component "${name}", \`serverless\` needs version 7 or later, but \`version\` is "${v}".`,
@@ -898,9 +1101,16 @@ Listening on "${dev.host}:${dev.port}"...`,
                 },
               ],
             })),
-            securityGroupIds: vpc.securityGroups,
-            subnetIds: vpc.subnets,
-            userGroupId: userGroup?.userGroupId,
+            ...(vpc
+              ? {
+                  securityGroupIds: vpc.securityGroups,
+                  subnetIds: vpc.subnets,
+                  userGroupId: userGroup?.userGroupId,
+                }
+              : {
+                  connectionType: "public",
+                  userGroupId: IAM_USER_GROUP,
+                }),
             tags: {
               "sst:component-version": _version.toString(),
             },
@@ -922,18 +1132,29 @@ Listening on "${dev.host}:${dev.port}"...`,
   }
 
   /**
-   * The username to connect to the Redis cluster.
+   * The username to connect to the Redis cluster. This is `default.iam-user` for a serverless
+   * cache with `public: true`.
    */
   public get username() {
-    return this.dev ? this.dev.username : output("default");
+    if (this.dev) return this.dev.username;
+    return output(this.isPublic ? IAM_USER : "default");
   }
 
   /**
    * The password to connect to the Redis cluster. This is `undefined` for a serverless cache
-   * with `password: false`.
+   * with `password: false` or `public: true`.
    */
   public get password(): Output<string> | undefined {
     return this.dev ? this.dev.password ?? output("") : this._authToken;
+  }
+
+  /**
+   * The name of the serverless cache, to sign an IAM authentication token with. This is only
+   * set for a serverless cache with `public: true`, and is `undefined` otherwise.
+   */
+  public get cacheName(): Output<string> | undefined {
+    if (this.dev || !this.isPublic) return undefined;
+    return this.serverlessCache!.name;
   }
 
   /**
@@ -1016,7 +1237,24 @@ Listening on "${dev.host}:${dev.port}"...`,
         port: this.port,
         username: this.username,
         ...(this.password ? { password: this.password } : {}),
+        ...(this.cacheName ? { cacheName: this.cacheName } : {}),
       },
+      // A public cache authenticates with IAM. Connecting needs the cache and the user.
+      ...(this.cacheName
+        ? {
+            include: [
+              permission({
+                actions: ["elasticache:Connect"],
+                resources: [
+                  this.serverlessCache!.arn,
+                  this.serverlessCache!.arn.apply((arn) =>
+                    arn.replace(/:serverlesscache:.*$/, `:user:${IAM_USER}`),
+                  ),
+                ],
+              }),
+            ],
+          }
+        : {}),
     };
   }
 

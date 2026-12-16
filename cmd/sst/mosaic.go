@@ -277,16 +277,12 @@ func CmdMosaic(c *cli.Cli) error {
 		if err != nil {
 			return err
 		}
-		multiEnv := append(
-			c.Env(),
-			"SST_SERVER="+server.URL(),
-			"SST_STAGE="+p.Stage(),
-		)
+		multiEnv := paneEnv(c.Env(), server.URL(), p.Stage())
 		// The SST pane warns about an SST_WATCHER_DEBOUNCE that can't be read.
 		// c.Env() is from before the project's .env was loaded, so the value is
-		// passed on.
+		// passed on, clipped again for the reason paneEnv gives.
 		if value, ok := os.LookupEnv("SST_WATCHER_DEBOUNCE"); ok {
-			multiEnv = append(multiEnv, "SST_WATCHER_DEBOUNCE="+value)
+			multiEnv = slices.Clip(append(multiEnv, "SST_WATCHER_DEBOUNCE="+value))
 		}
 		serverURL := server.URL()
 		_, hasAWS := p.Providers()["aws"]
@@ -305,6 +301,10 @@ func CmdMosaic(c *cli.Cli) error {
 			Autostart: true,
 			Env:       append(multiEnv, "SST_LOG="+p.PathLog("ui-deploy")),
 		})
+		if pane, ok := journalPane(currentExecutable); ok {
+			pane.Env = append(multiEnv, "SST_LOG="+p.PathLog("ui-journal"))
+			multi.AddProcess(pane)
+		}
 		multi.AddProcess(multiplexer.PaneConfig{
 			Key:            "function",
 			Args:           []string{currentExecutable, "ui", "--filter=" + fnFilter},
@@ -451,6 +451,9 @@ func CmdMosaic(c *cli.Cli) error {
 			fnFilter = "worker"
 		}
 		mono.AddProcess("deploy", []string{currentExecutable, "ui", "--filter=sst"}, "", "SST", true)
+		if pane, ok := journalPane(currentExecutable); ok {
+			mono.AddProcess(pane.Key, pane.Args, "", pane.Title, true)
+		}
 		mono.AddProcess("function", []string{currentExecutable, "ui", "--filter=" + fnFilter}, "", fnTitle, true)
 
 		wg.Go(func() error {
@@ -504,6 +507,29 @@ func CmdMosaic(c *cli.Cli) error {
 	err = wg.Wait()
 	slog.Info("done mosaic", "err", err)
 	return err
+}
+
+// journalPane is the pane, right below SST's, that shows the journaling
+// backend's lines. There's one only when the backend runs and prints them.
+func journalPane(executable string) (multiplexer.PaneConfig, bool) {
+	if !flag.SST_PULUMI_JOURNALING || !flag.SST_PULUMI_JOURNALING_LOGS {
+		return multiplexer.PaneConfig{}, false
+	}
+	return multiplexer.PaneConfig{
+		Key:       "journal",
+		Args:      []string{executable, "ui", "--filter=journal"},
+		Icon:      "≡",
+		Title:     "Pulumi Backend",
+		Autostart: true,
+	}, true
+}
+
+// paneEnv is the environment every pane of the multiplexer starts from, a copy
+// with no room after its end: each pane appends its own SST_LOG, and an append
+// into that room would write every pane's into the same slot, which a pane
+// started again later reads back.
+func paneEnv(base []string, serverURL string, stage string) []string {
+	return slices.Clip(slices.Concat(base, []string{"SST_SERVER=" + serverURL, "SST_STAGE=" + stage}))
 }
 
 // parseDevCommand parses the command of the dev named name, and names it in the

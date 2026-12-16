@@ -26,6 +26,7 @@ import (
 	"github.com/sst/sst/v3/cmd/sst/mosaic/watcher"
 	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/global"
+	"github.com/sst/sst/v3/pkg/journal"
 	"github.com/sst/sst/v3/pkg/project"
 	"github.com/sst/sst/v3/pkg/runtime"
 	"github.com/sst/sst/v3/pkg/types/typescript"
@@ -273,6 +274,13 @@ func (u *UI) Event(unknown interface{}) {
 			u.built[evt.FunctionID] = true
 			u.printEvent(TEXT_SUCCESS, "Build", withDuration(strings.TrimPrefix(evt.Handler, "./"), evt.Duration))
 		}
+
+	case *journal.ReportEvent:
+		color := TEXT_SUCCESS
+		if evt.Error {
+			color = TEXT_DANGER
+		}
+		u.printEvent(color, "Journal", evt.Message)
 
 	case *aws.FunctionErrorEvent:
 		if !u.matchFilter(evt.FunctionID) {
