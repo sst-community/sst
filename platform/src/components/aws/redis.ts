@@ -458,8 +458,9 @@ interface RedisRef {
  *
  * #### Create a public serverless cache
  *
- * A serverless cache can have a public endpoint. Then it needs no VPC, and it's reachable
- * from functions that aren't in one and from your local machine in `sst dev`.
+ * A serverless cache can have a [public endpoint](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/serverless-public-endpoints-chapter.html).
+ * Then it needs no VPC, and it's reachable from functions that aren't in one and from your
+ * local machine in `sst dev`.
  *
  * ```js title="sst.config.ts"
  * const redis = new sst.aws.Redis("MyRedis", {
@@ -469,12 +470,38 @@ interface RedisRef {
  * });
  * ```
  *
- * It uses Valkey 9 and IAM authentication instead of a password. A linked resource is
- * allowed to connect to it and signs a short-lived token with its AWS credentials. Here
- * we are using the [Developer Toolkit for ElastiCache](https://github.com/aws/developer-toolkit-elasticache)
- * for that.
+ * A public cache is different from one in a VPC in a few ways.
  *
- * ```ts title="index.ts" {5-8,18,19}
+ * - It's not in a VPC, so don't pass in a `vpc`.
+ * - It uses the Valkey engine, version 9 or later. That's the default here.
+ * - It has no password. Every connection uses TLS 1.3 and
+ *   [IAM authentication](https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/connecting-public-endpoint.html),
+ *   where the password is a short-lived token that's signed with AWS credentials.
+ * - It can't be turned into a cache in a VPC later, or the other way around. Changing
+ *   `public` replaces the cache.
+ *
+ * :::caution
+ * A public cache is reachable from anywhere. IAM authentication is the only thing that
+ * protects it.
+ * :::
+ *
+ * #### Connect to a public cache
+ *
+ * Link the cache to a function. It doesn't need to be in a VPC.
+ *
+ * ```ts title="sst.config.ts" {3}
+ * new sst.aws.Function("MyFunction", {
+ *   handler: "index.handler",
+ *   link: [redis]
+ * });
+ * ```
+ *
+ * The link gives the function the `elasticache:Connect` permission for the cache, and the
+ * `cacheName` to sign a token with. Here we sign it with the
+ * [Developer Toolkit for ElastiCache](https://github.com/aws/developer-toolkit-elasticache)
+ * and connect with `ioredis`.
+ *
+ * ```ts title="index.ts" {5-8,19,20}
  * import { Resource } from "sst";
  * import { Cluster } from "ioredis";
  * import { generateIamAuthToken } from "@aws/developer-toolkit-elasticache";
@@ -490,6 +517,7 @@ interface RedisRef {
  *     port: Resource.MyRedis.port
  *   }],
  *   {
+ *     dnsLookup: (address, callback) => callback(null, address),
  *     redisOptions: {
  *       tls: {},
  *       username: Resource.MyRedis.username,
@@ -499,9 +527,39 @@ interface RedisRef {
  * );
  * ```
  *
- * A token lasts 15 minutes, and a new connection needs one that hasn't expired. Check out the
- * [ioredis example](/docs/examples/#aws-redis-serverless-public-with-ioredis) and the
+ * The `dnsLookup` makes `ioredis` connect to the nodes by their hostname, which is what the
+ * TLS certificate is for.
+ *
+ * A token lasts 15 minutes. A connection that's open stays open, but a new one needs a token
+ * that hasn't expired. The [ioredis example](/docs/examples/#aws-redis-serverless-public-with-ioredis)
+ * makes a new client with a new token before that.
+ *
+ * Or use [Valkey GLIDE](https://glide.valkey.io/), which signs the token and refreshes it.
+ *
+ * ```ts title="index.ts" {8-13}
+ * import { Resource } from "sst";
+ * import { GlideClusterClient, ServiceType } from "@valkey/valkey-glide";
+ *
+ * const client = await GlideClusterClient.createClient({
+ *   addresses: [{ host: Resource.MyRedis.host, port: Resource.MyRedis.port }],
+ *   useTLS: true,
+ *   credentials: {
+ *     username: Resource.MyRedis.username,
+ *     iamConfig: {
+ *       clusterName: Resource.MyRedis.cacheName,
+ *       service: ServiceType.Elasticache,
+ *       region: process.env.AWS_REGION!
+ *     }
+ *   }
+ * });
+ * ```
+ *
+ * GLIDE has a native binary, so it's installed in the function package with
+ * [`nodejs.install`](/docs/component/aws/function/#nodejs-install). Check out the
  * [Valkey GLIDE example](/docs/examples/#aws-redis-serverless-public-with-valkey-glide).
+ *
+ * To connect from somewhere that isn't linked, allow `elasticache:Connect` on the cache and
+ * on the `default.iam-user` user in its IAM policy.
  *
  * #### Link to a resource
  *
@@ -579,6 +637,8 @@ interface RedisRef {
  * is billed for at least 1 GB of storage, even when idle, and setting a `minimum` raises that floor.
  * The `maximum` limits cap what it can cost. Check out the
  * [ElastiCache Serverless pricing](https://aws.amazon.com/elasticache/pricing/).
+ *
+ * A public endpoint doesn't cost extra. And without a VPC, there's no NAT gateway to pay for.
  *
  * The above are rough estimates for _us-east-1_, check out the
  * [ElastiCache pricing](https://aws.amazon.com/elasticache/pricing/) for more details.
