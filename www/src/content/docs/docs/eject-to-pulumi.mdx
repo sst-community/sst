@@ -1,0 +1,207 @@
+---
+title: Eject to Pulumi
+description: Turn an SST app's stages into a plain Pulumi project, deployed by Pulumi alone, with nothing in the cloud replaced.
+---
+
+`sst eject` turns an SST app into a plain Pulumi project. Each stage becomes a stack of the project, in a Pulumi backend you pick, and its resources are the stack's from there: `pulumi up`, `pulumi preview` and `pulumi destroy` run them, with no `sst` command.
+
+- **Nothing in the cloud changes.** Each of SST's components, and what the app made with Pulumi itself in `sst.config.ts`, providers too, is written as Pulumi's own resources, with the inputs it was last deployed with, and keeps its URN, so nothing is replaced.
+- **It's one command,** which writes the project and moves each stage's state into its stack.
+- **It can be undone** until a stack has had a deploy.
+
+:::note
+It ejects SST 5's AWS components. An app on SST 4 runs `sst migrate` first.
+:::
+
+---
+
+## What's done for you, and what isn't
+
+The eject itself runs on its own. `pulumi preview` after it changes nothing, but for what `addEnvironment` added to a function, which is updated in place to what it already is. That's so for SST's components, and for what the app made with Pulumi itself in `sst.config.ts`: its own resources and providers, its own components and what's in them, and what it read with `.get()`. What `run()` returned is exported from `index.ts`, where a part has it as an output.
+
+What it can't do, it says at the end, under **What's left to do by hand**, with what to do about each, and writes the same list in the project's `EJECTED.md`. `--dry-run` prints it too, before anything changes. It can be:
+
+- **A value `run()` worked out**, like `` $interpolate`${$app.name}/${$app.stage}` ``, which no part has as an output: `index.ts` lists it, with its last value in each stage, to export by hand.
+- **The code of a function or a site**, which keeps the build SST last made, unless you eject with `--build`: see [The code](#the-code).
+- **What sst eject can't write**, like a resource inside another resource, a dynamic resource, or one that takes a file, which is protected in the state.
+- **The credentials** Pulumi needs, which SST had from your config: see [Credentials](#credentials).
+- **SST's secrets**, which `sst secret set` doesn't change any more.
+- **A container image**, which needs a new login to the registry before it's built again.
+
+One change can show in the preview that isn't the eject's: an SES configuration set's `deliveryOptions`, for an app with `sst.aws.Email`, which `sst diff` shows too.
+
+The project is a copy of the stages you eject, as they were last deployed. `ejected()` runs on their stacks alone, with each resource's name in the stack's config, so it makes no new stage, like one for a pull request or a developer, until you give what differs by stack a value for it. Eject to carry on in Pulumi from what you have.
+
+After it, install the Pulumi CLI and the project's packages.
+
+---
+
+## Eject
+
+Deploy each stage with `sst deploy` first, with the same version of SST. Then, in the app's folder:
+
+```bash
+npx sst eject --stages production,staging --dry-run   # prints what it would write
+npx sst eject --stages production,staging --backend s3://my-pulumi-state
+```
+
+Without `--stages`, it ejects the stage it runs on. The stages listed have to be in one AWS account, as it reads them all from the home of the stage it runs on. Eject one in another account on its own, with `--stage` and an `--out` folder of its own. The backend is any Pulumi takes: `s3://…`, `gs://…`, `azblob://…`, `file:///path/to/state`, or `https://api.pulumi.com` for Pulumi Cloud.
+
+Each stack's secrets are encrypted by its secrets provider: the backend's own, or the one named with `--secrets-provider`, like `awskms://alias/pulumi`. On a backend that isn't Pulumi Cloud, the backend's own is a passphrase, read from `PULUMI_CONFIG_PASSPHRASE`, which you'll need for every `pulumi` command after.
+
+```bash
+PULUMI_CONFIG_PASSPHRASE=… npx sst eject --stages production --backend s3://my-pulumi-state
+```
+
+If the shell has `PULUMI_BACKEND_URL` set, the eject still uses the backend named. But Pulumi takes that variable before the project's own backend, so unset it before you run `pulumi` in the project.
+
+It uses the `pulumi` on the `PATH`, or the one SST installed. It holds each stage's lock while it runs, and:
+
+1. **Reads each stage's state** from the app's home, and decrypts it.
+2. **Writes the project** in `pulumi/`, or the folder named with `--out`, which has to be empty or not there.
+3. **Makes a stack for each stage**, of the same name, and puts in its config what the stage's providers were configured with, like `aws:region` and SST's default tags, the [AWS account](#credentials) the stage is in, and the values of the module that aren't the same in every stack, secrets as secrets.
+4. **Imports each stage's state** into its stack, with SST's own resources taken out, and anything the module doesn't make protected.
+5. **Records each stage as ejected** in the app's home.
+
+If it stops before the end, as with Ctrl-C, it removes the stacks and the folder it made, and the stages are as they were.
+
+Then:
+
+```bash
+cd pulumi
+npm install
+AWS_PROFILE=my-production-profile pulumi preview --stack production
+```
+
+### Credentials
+
+SST keeps the AWS profile that `app()` names out of the state, as it can be different on each machine. Pulumi uses the credentials the shell has, so set `AWS_PROFILE` to the stage's profile for each `pulumi` command.
+
+In another account, `pulumi refresh` would find none of the stage's resources, and take them all out of the state. So the eject puts the account the stage was deployed to in the stack's config, as `aws:allowedAccountIds`, and the AWS provider refuses any other. When it can't tell which account that is, it says so under what's left to do by hand. A provider the app made itself isn't limited.
+
+Cloudflare's API token isn't in the state either: set `CLOUDFLARE_API_TOKEN`.
+
+### The project
+
+```txt
+pulumi/
+├── Pulumi.yaml             the project: the app's name, and the backend
+├── Pulumi.production.yaml  each stack's config
+├── index.ts                calls ejected()
+├── sst-ejected.ts          SST's components, as Pulumi's own resources
+├── sst-ejected-build.ts    nodeBuild(), to build a Node.js function
+├── sst-ejected-links/      each Node.js function's links, from SST's last build
+├── EJECTED.md              what's left to do by hand
+├── package.json            Pulumi's packages, at the versions SST deployed with
+└── tsconfig.json
+```
+
+The project's name is the app's, so each resource's URN, `urn:pulumi:<stage>::<app>::…`, stays the same. `package.json` pins each of Pulumi's packages to the version the stages were deployed with: the default provider's name has its version in it, like `default_7_54_0`, and another version would change it.
+
+`sst-ejected.ts` is the module `sst eject` writes in a Pulumi program too. [Components in Pulumi](/docs/components-in-pulumi#the-module) says what's in it, how a value that differs by stack is written, and what SST's own resources are.
+
+`index.ts` calls it, and exports what `run()` returned, from the part that has it as an output:
+
+```ts title="pulumi/index.ts"
+import { ejected } from "./sst-ejected";
+
+// What SST's components made, by component, and what the app made itself
+const parts = ejected();
+
+// What the app's run() returned, the stack's outputs, read from the parts
+export const api = parts.Api.url.functionUrl;
+export const flag = parts.Flag.name;
+
+// The app's run() also returned these, which no part has as an output. They
+// were the stack's outputs: export what you need, worked out from the parts
+// as run() did, by stage:
+//
+//   summary
+//     production: shop/production
+```
+
+An output that's a secret is listed by name alone.
+
+### What the app made itself
+
+What `sst.config.ts` made with Pulumi itself is written in the module too, from the state, as SST's components are: each resource with the inputs it was last deployed with, under the name it had, so it keeps its URN. A value that came from a component is a reference to its part.
+
+```ts title="pulumi/sst-ejected.ts"
+// Flag, a aws:ssm/parameter:Parameter the app made itself, made at
+// sst.config.ts:28
+const flag = new aws.ssm.Parameter(
+  "Flag",
+  { type: "String", value: config.requireSecret("Flag.value") },
+  { additionalSecretOutputs: ["value", "valueWo"] },
+);
+```
+
+A component of the app's own is a Pulumi component of the same type and name, with what's in it. A provider it made, like `new aws.Provider("East", ...)`, is made the same way, with what it was configured with, and given to what was made with it. What it read with `.get()` is read the same way. `ejected()` returns each by its name, beside SST's components: `parts.Flag`.
+
+It's written from the state, not copied from `sst.config.ts`: a loop, a condition or a value worked out in code is written as what it came to, for each stage. The comment above each says where in `sst.config.ts` it was made, to bring its logic over from.
+
+What `sst eject` can't write, like a resource inside another resource, a dynamic resource, whose provider is code, or one that takes a file, stays in the state and is protected, so a deploy that would delete it fails. `EJECTED.md` and `index.ts` list it: bring its code over, then run `pulumi state unprotect <urn>` on it.
+
+### The code
+
+Each function keeps the code SST last built, in the asset bucket, with what it links to in an encrypted file in it, so `Resource` keeps working in it. A site's files, and a router's routes, stay as last deployed.
+
+To change a Node.js function's code, switch it to `nodeBuild()`, as the comment above it in the module says. It builds the handler with esbuild when the program runs. What the function links to was in SST's build, encrypted with the `SST_KEY` in its environment: the eject copies it out of the build, to `sst-ejected-links/`, and `nodeBuild()` puts it in its build where `SST_KEY_FILE` says, so `Resource` keeps working, with the values it had when SST last deployed it. The function's code still needs the `sst` package for it.
+
+```ts title="pulumi/sst-ejected.ts"
+const linksFunction = new aws.lambda.Function("LinksFunction", {
+  ...nodeBuild("../functions/links.handler", {
+    links: path.join(projectRoot, "sst-ejected-links", pulumi.getStack(), "LinksFunction.enc"),
+  }),
+  // ...
+});
+```
+
+With `--build`, the eject writes every Node.js function that way, so the first `pulumi up` deploys a build of each made in the program. A site's functions, like a Next.js server, keep the build its framework made, and one given a `bundle` keeps the one you made:
+
+```bash
+npx sst eject --stages production --backend s3://my-pulumi-state --build
+```
+
+`nodeBuild()` bundles the handler alone, as an ES module. It doesn't do what a function's `nodejs` options asked of SST's build, like `install`, `loader` or `copyFiles`: add what it needs in `sst-ejected-build.ts`, and check each function after the first deploy.
+
+A container's image is made with Pulumi's `docker-build` provider, and isn't built again until its inputs change. The login to the registry in the stack's config is from SST's last deploy, and lasted 12 hours: before you change an image, give it a new one, from `aws.ecr.getAuthorizationTokenOutput()`. A function's container is built from a folder in `.sst`, which a checkout doesn't have: build it from a folder of your own.
+
+A site, or a function in another language, is built outside Pulumi: build it, and point its resources at the build. A site's files, and a router's routes, are uploaded by nothing after the eject: upload a site's build to its bucket, and invalidate its CDN's cache.
+
+---
+
+## After it
+
+SST refuses to deploy, remove or refresh an ejected stage, or run `sst dev` on it, and says where its stack is. The stage's lock stays taken too, so an SST 5 CLI from before `sst eject` refuses as well, saying another update is running. SST's copy of each stage's state, its secrets and its passphrase stay in the app's home, as they were.
+
+### Undo
+
+Until a stack has had a deploy, `--undo` gives its stage back to SST, and removes the stack:
+
+```bash
+npx sst eject --undo --stages production,staging
+```
+
+It removes only the stacks' state, not what's in the cloud, and leaves the project's files: delete them yourself. It compares each stack with what the eject put in it, and refuses if anything in it has changed, as after a `pulumi up`, or one that was stopped partway: SST's copy of the state is then older than what's in the cloud. With `--dry-run`, it checks, and changes nothing. It works from another checkout too, with the same access to the backend and the stacks' secrets.
+
+### What it refuses
+
+It stops before it changes anything:
+
+- **A stage on SST 4's components.** Move it with `sst migrate` first.
+- **A stage that's locked**, as when something is deploying it.
+- **With `--build`, a function whose links it can't copy** out of SST's last build. Without `--build`, it ejects, and says so under what's left to do by hand.
+- **A stage that isn't deployed**, or was last deployed by `sst dev`, whose functions run the stub. Deploy it with `sst deploy` first.
+- **Stages deployed with two versions of a provider**, as a project has one version of each package. Deploy every stage with the same version of SST first.
+- **An `--out` folder that isn't empty.**
+- What it refuses in a Pulumi program too: see [What it refuses](/docs/components-in-pulumi#what-it-refuses). In an app, it writes or keeps some of those: a provider the app made is written, and a resource of the app's that takes a file is kept, protected, in the state.
+
+---
+
+## Limits
+
+- **AWS.** Cloudflare's components, and custom domains, haven't been ejected from an app yet.
+- **TypeScript.** The project is in TypeScript, run by Pulumi's Node.js runtime.
+- **SST's secrets, and everything a function links to,** stay as last deployed: they're in an encrypted file in the function's code, which nothing writes after the eject, and `sst secret set` doesn't change them any more. To change one, put it in the stack's config with `pulumi config set --secret`, give it to the function in its environment, and read it there in place of `Resource`. A container has its links in its environment, as `SST_RESOURCE_<name>`, which the module reads from the stack's config.
+- **A Cloudflare Worker's code** is at an absolute path in the state, so a preview on another machine shows a change to its `contentFile`, with the same code.
