@@ -386,6 +386,13 @@ export interface SsrSiteArgs extends BaseSsrSiteArgs {
      * **package names as seen in the imports**. It also works on packages that are not directly
      * imported by your code.
      *
+     * For a framework that builds its server itself, as TanStack Start, SolidStart and Nuxt
+     * do, the packages are installed on each deploy into a copy of that build output, for
+     * the server function's `architecture`. Your build output itself isn't changed. The
+     * framework's build has to leave the package external, so the server imports it from
+     * `node_modules`. This needs network access to the npm registry while deploying, and a
+     * package with native binaries such as `sharp` adds tens of MB to the function.
+     *
      * @example
      * ```js
      * {
