@@ -193,15 +193,18 @@ export interface CdnArgs extends ComponentArgs<typeof parts> {
   domain?: string | Prettify<CdnDomainArgs>;
   /**
    * Whether to wait for the CloudFront distribution to be deployed before
-   * completing the deployment of the app. By default it's waited for when it's
-   * created; with `true`, after each change too.
+   * completing the deployment of the app. It has to be a plain value.
    *
-   * What reads the distribution waits for it as well: the `url`, and what SST's
-   * components take from it, like a router's ID and the routes, invalidations and
-   * permissions of what it serves. With `false`, nothing waits. Something of
-   * yours that reads `nodes.distribution` gets it as soon as it's created: to have
-   * it wait, give it `dependsOn: [cdn.nodes.waiter]`. It has to be a plain value.
-   * @default `true`
+   * - Not set, it's waited for when it's created, but not after a change.
+   * - With `true`, it's waited for when it's created and after each change.
+   * - With `false`, it's never waited for.
+   *
+   * What reads the distribution waits when the deploy does: the `url`, and what
+   * SST's components take from it, like a router's ID and the routes,
+   * invalidations and permissions of what it serves. Something of yours that
+   * reads `nodes.distribution` gets it as soon as it's created: to have it wait,
+   * give it `dependsOn: [cdn.nodes.waiter]`.
+   * @default Waited for when it's created, not after a change
    */
   wait?: boolean;
   /**

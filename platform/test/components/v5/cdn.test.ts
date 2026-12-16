@@ -341,6 +341,24 @@ describe("Cdn", () => {
     expect(await valueOf(cdn.domainUrl)).toBe("https://example.com");
   });
 
+  // As the `wait` doc says: not set, the waiter waits when it's created and
+  // ignores a change after; `true` waits after each change too; `false` never
+  it("waits for the deploy as wait says", async () => {
+    const waiter = async (wait?: boolean) => {
+      pulumi.reset();
+      new Cdn("MyCdn", { ...origin, ...(wait === undefined ? {} : { wait }) });
+      await pulumi.settle();
+      const { inputs, options } = resource("MyCdnWaiter");
+      return { wait: inputs.wait, ignoreChanges: options.ignoreChanges };
+    };
+    expect(await waiter()).toEqual({ wait: true, ignoreChanges: ["*"] });
+    expect(await waiter(true)).toEqual({
+      wait: true,
+      ignoreChanges: undefined,
+    });
+    expect(await waiter(false)).toEqual({ wait: false, ignoreChanges: ["*"] });
+  });
+
   // As #433 does for SST 4's `nodes.distribution`: what reads the distribution
   // through the CDN waits for it to deploy, the distribution itself doesn't
   describe("once the distribution is deployed", () => {
