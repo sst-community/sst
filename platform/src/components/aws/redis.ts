@@ -33,7 +33,7 @@ import { permission } from "./permission";
 const parts = {
   /**
    * The random password clients authenticate with. A serverless cache with
-   * `password: false` has none.
+   * `password: false` or `public` has none.
    */
   authToken: optional(RandomPassword),
   /**
@@ -65,14 +65,14 @@ const parts = {
   serverlessCache: optional(elasticache.ServerlessCache),
   /**
    * The `default` user of a serverless cache, which has the password. It can't be one you
-   * already have. A public cache has none: it uses the `default.iam-user` that ElastiCache
-   * manages.
+   * already have. A cache with `password: false` has none, and neither does a public cache:
+   * it uses the `default.iam-user` that ElastiCache manages.
    */
   user: optional(elasticache.User),
   /**
    * The user group a serverless cache takes its passwords from. It can't be one you
-   * already have. A public cache has none: it uses the `default.iam-user-group` that
-   * ElastiCache manages.
+   * already have. A cache with `password: false` has none, and neither does a public cache:
+   * it uses the `default.iam-user-group` that ElastiCache manages.
    */
   userGroup: optional(elasticache.UserGroup),
 };
@@ -694,8 +694,10 @@ interface Connection {
  *   has nothing in AWS behind it.
  * - `nodes.cluster` is the cluster, not an output of it. `nodes.cluster` and
  *   `nodes.serverlessCache` are `undefined` when the other kind is deployed, where
- *   SST 4's `Redis` threw an error. `nodes` also has the auth token and its secret, the
- *   subnet group, the parameter group, and a serverless cache's user and user group.
+ *   SST 4's `Redis` threw an error. `nodes` also has what else SST creates for the cache: a
+ *   cluster's auth token, its secret, the subnet group and the parameter group, and a
+ *   serverless cache's auth token, user and user group when it has a password. A serverless
+ *   cache with `public` or with `password: false` has none of those three.
  * - If you set `tags` on the cluster with an object in `transform`, it keeps the tags SST
  *   sets next to yours. They're added back when you switch.
  * - SST 4's `Redis.v1` has no 5.0 form.
