@@ -1,0 +1,20 @@
+{
+  "name": "aws-redis-serverless-public-ioredis",
+  "version": "1.0.0",
+  "description": "",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "deploy": "go run ../../cmd/sst deploy",
+    "remove": "go run ../../cmd/sst remove",
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@aws/developer-toolkit-elasticache": "^1.0.0",
+    "ioredis": "^5.4.1",
+    "sst": "file:../../sdk/js"
+  }
+}
