@@ -4195,16 +4195,19 @@ interface Record_3 {
 // @public
 export class Redis extends Redis_base {
     constructor(name: string, args: RedisArgs, opts?: ComponentResourceOptions);
+    get cacheName(): Output<string> | undefined;
     get clusterId(): Output<string>;
     static get(name: string, clusterId: Input<string>, opts?: ComponentResourceOptions): Redis;
     get host(): Output<string>;
     link(): {
         properties: {
+            cacheName?: Output<string> | undefined;
             password?: Output<string> | undefined;
             host: Output<string>;
             port: OutputInstance<number>;
             username: Output<string>;
         };
+        include: LinkInclude[] | undefined;
     };
     get password(): Output<string> | undefined;
     get port(): OutputInstance<number>;
@@ -4241,6 +4244,7 @@ export interface RedisArgs extends ComponentArgs<typeof parts_42> {
     instance?: Input<string>;
     parameters?: Input<Record<string, Input<string>>>;
     serverless?: boolean | {
+        public?: boolean;
         password?: boolean;
         storage?: Input<{
             minimum?: Input<`${number} GB`>;
@@ -4252,7 +4256,7 @@ export interface RedisArgs extends ComponentArgs<typeof parts_42> {
         }>;
     };
     version?: Input<string>;
-    vpc: Vpc | Input<{
+    vpc?: Vpc | Input<{
         subnets: Input<Input<string>[]>;
         securityGroups: Input<Input<string>[]>;
     }>;

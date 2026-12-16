@@ -17,7 +17,12 @@ const pulumi = mockPulumi({
           },
         }
       : args.type === SERVERLESS
-        ? { endpoints: [{ address: "serverless.cache.example.com", port: 6379 }] }
+        ? {
+            arn: `arn:aws:elasticache:us-east-1:123456789012:serverlesscache:${args.inputs.name}`,
+            endpoints: [
+              { address: "serverless.cache.example.com", port: 6379 },
+            ],
+          }
         : {},
   call: (args) => {
     switch (args.token) {
@@ -219,6 +224,26 @@ describe("Redis", () => {
               vpc,
               serverless: true,
               transform: { serverlessCache: { description: "custom" } },
+            },
+            opts,
+          );
+        },
+        // No VPC, no password, and the user group ElastiCache manages
+        "public serverless": (Redis, opts) => {
+          new Redis("MyRedis", { serverless: { public: true } }, opts);
+        },
+        "public serverless with a version and limits": (Redis, opts) => {
+          new Redis(
+            "MyRedis",
+            {
+              engine: "valkey",
+              version: "9.1",
+              serverless: {
+                public: true,
+                password: false,
+                storage: { maximum: "20 GB" },
+                ecpuPerSecond: { maximum: 10000 },
+              },
             },
             opts,
           );
@@ -630,6 +655,150 @@ describe("Redis", () => {
       ).toThrow(
         /The "serverless.password" of the "MyRedis" Redis cluster has to be a plain value/,
       );
+    });
+
+    it("needs a vpc unless it's public", () => {
+      for (const args of [{ serverless: true }, {}])
+        expect(() => new Redis("MyRedis", args)).toThrow(
+          `The "MyRedis" Redis cluster needs a "vpc". Only a serverless cache with "serverless.public" works without one.`,
+        );
+    });
+
+    describe("public", () => {
+      it("creates a Valkey 9 cache with IAM authentication and no VPC", async () => {
+        const redis = new Redis("MyRedis", { serverless: { public: true } });
+        await pulumi.settle();
+
+        const cache = pulumi.resources.find((r) => r.type === SERVERLESS)!;
+        expect(cache.inputs).toMatchObject({
+          connectionType: "public",
+          engine: "valkey",
+          majorEngineVersion: "9",
+          userGroupId: "default.iam-user-group",
+        });
+        expect(cache.inputs).not.toHaveProperty("subnetIds");
+        expect(cache.inputs).not.toHaveProperty("securityGroupIds");
+        // ElastiCache manages the user and the user group
+        expect(pulumi.resources.map((r) => r.type)).toEqual([
+          "sst:aws:Redis",
+          SERVERLESS,
+        ]);
+        expect(redis.nodes.authToken).toBeUndefined();
+        expect(redis.nodes.user).toBeUndefined();
+        expect(redis.nodes.userGroup).toBeUndefined();
+        expect(redis.password).toBeUndefined();
+        expect(
+          await pulumi.resolve([
+            redis.host,
+            redis.port,
+            redis.username,
+            redis.cacheName,
+          ]),
+        ).toEqual([
+          "serverless.cache.example.com",
+          6379,
+          "default.iam-user",
+          cache.inputs.name,
+        ]);
+      });
+
+      it("links the cache name and the permission to connect", async () => {
+        const redis = new Redis("MyRedis", { serverless: { public: true } });
+        await pulumi.settle();
+
+        const cache = pulumi.resources.find((r) => r.type === SERVERLESS)!;
+        const link = (redis as any).getSSTLink();
+        expect(await pulumi.resolve(link.properties)).toEqual({
+          host: "serverless.cache.example.com",
+          port: 6379,
+          username: "default.iam-user",
+          cacheName: cache.inputs.name,
+        });
+        // The two resources AWS asks for: the cache, and the user
+        expect(await pulumi.resolve(link.include)).toEqual([
+          {
+            type: "aws.permission",
+            actions: ["elasticache:Connect"],
+            resources: [
+              `arn:aws:elasticache:us-east-1:123456789012:serverlesscache:${cache.inputs.name}`,
+              "arn:aws:elasticache:us-east-1:123456789012:user:default.iam-user",
+            ],
+          },
+        ]);
+      });
+
+      it("leaves a cache in a VPC as it was, with no permission", async () => {
+        const redis = new Redis("MyRedis", { vpc, serverless: true });
+        await pulumi.settle();
+
+        const cache = pulumi.resources.find((r) => r.type === SERVERLESS)!;
+        expect(cache.inputs).not.toHaveProperty("connectionType");
+        expect(redis.cacheName).toBeUndefined();
+        expect((redis as any).getSSTLink().include).toBeUndefined();
+        expect(await pulumi.resolve(redis.username)).toBe("default");
+      });
+
+      it("takes a later Valkey version, and no password", async () => {
+        new Redis("MyRedis", {
+          engine: "valkey",
+          version: "9.1",
+          serverless: { public: true, password: false },
+        });
+        await pulumi.settle();
+
+        const cache = pulumi.resources.find((r) => r.type === SERVERLESS)!;
+        expect(cache.inputs.majorEngineVersion).toBe("9");
+        expect(cache.inputs.userGroupId).toBe("default.iam-user-group");
+      });
+
+      it("turns down a vpc", () => {
+        expect(
+          () => new Redis("MyRedis", { vpc, serverless: { public: true } }),
+        ).toThrow(
+          `The "vpc" of the "MyRedis" Redis cluster can't be used with "serverless.public": a public cache isn't in a VPC. Remove the "vpc".`,
+        );
+      });
+
+      it("turns down a password", () => {
+        expect(
+          () =>
+            new Redis("MyRedis", {
+              serverless: { public: true, password: true },
+            }),
+        ).toThrow(
+          `The "serverless.password" of the "MyRedis" Redis cluster can't be used with "serverless.public": a public cache uses IAM authentication and has no password. Remove "password".`,
+        );
+      });
+
+      it("needs public as a plain value", () => {
+        const { output } = require("@pulumi/pulumi");
+        expect(
+          () =>
+            new Redis("MyRedis", {
+              serverless: { public: output(true) as any },
+            }),
+        ).toThrow(
+          /The "serverless.public" of the "MyRedis" Redis cluster has to be a plain value/,
+        );
+      });
+
+      // `dev` says what `sst dev` connects to: the local server, with no IAM
+      it("connects to the local server in sst dev", async () => {
+        // @ts-ignore
+        global.$dev = true;
+        const redis = new Redis("MyRedis", {
+          serverless: { public: true },
+          dev: { port: 6380 },
+        });
+        await pulumi.settle();
+
+        expect(pulumi.resources.map((r) => r.type)).toEqual(["sst:aws:Redis"]);
+        expect(redis.cacheName).toBeUndefined();
+        expect((redis as any).getSSTLink().include).toBeUndefined();
+        expect(
+          await pulumi.resolve([redis.host, redis.port, redis.username]),
+        ).toEqual(["localhost", 6380, "default"]);
+      });
     });
 
     // Its password is set through the user and user group SST creates, and
