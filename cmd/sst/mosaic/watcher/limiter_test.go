@@ -2,8 +2,6 @@ package watcher
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -14,21 +12,28 @@ import (
 
 const testWindow = 100 * time.Millisecond
 
+// published keeps what the limiter publishes, one list of files each time.
 type published struct {
-	mu    sync.Mutex
-	paths []string
+	mu      sync.Mutex
+	batches [][]string
 }
 
-func (p *published) add(path string) {
+func (p *published) add(paths []string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.paths = append(p.paths, path)
+	p.batches = append(p.batches, paths)
 }
 
 func (p *published) count() int {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return len(p.paths)
+	return len(p.batches)
+}
+
+func (p *published) all() [][]string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([][]string(nil), p.batches...)
 }
 
 // testClock is the limiter's clock in a test: it moves only when the test
@@ -76,131 +81,115 @@ func (c *testClock) advance(d time.Duration) {
 	}
 }
 
-func newTestLimiter(t *testing.T) (*changeLimiter, *published, string, *testClock) {
+func newTestLimiter(t *testing.T) (*changeLimiter, *published, *testClock) {
 	t.Helper()
 	p := &published{}
-	path := filepath.Join(t.TempDir(), "handler.ts")
-	require.NoError(t, os.WriteFile(path, []byte("v1"), 0644))
 	clock := &testClock{now: time.Unix(1_700_000_000, 0)}
 	l := newChangeLimiter(testWindow, p.add)
 	l.now, l.afterFunc = clock.Now, clock.AfterFunc
-	return l, p, path, clock
+	t.Cleanup(l.close)
+	return l, p, clock
 }
 
-// Write content of a new length, so the size changes even when the
-// modification time's resolution is coarse.
-func rewrite(t *testing.T, path string, n int) {
-	t.Helper()
-	require.NoError(t, os.WriteFile(path, make([]byte, n), 0644))
+func TestChangeLimiterPublishesOnceNothingChangesForTheWindow(t *testing.T) {
+	l, p, clock := newTestLimiter(t)
+	l.change("handler.ts")
+	assert.Equal(t, 0, p.count(), "not at once")
+	clock.advance(testWindow - time.Millisecond)
+	assert.Equal(t, 0, p.count(), "not before the window ends")
+	clock.advance(time.Millisecond)
+	assert.Equal(t, [][]string{{"handler.ts"}}, p.all())
 }
 
-func TestChangeLimiterPublishesFirstChangeAtOnce(t *testing.T) {
-	l, p, path, _ := newTestLimiter(t)
-	l.change(path, false)
-	assert.Equal(t, 1, p.count())
+// A save that truncates the file and then writes it reports two changes: one
+// publish, after the write.
+func TestChangeLimiterPublishesATruncatingSaveOnce(t *testing.T) {
+	l, p, clock := newTestLimiter(t)
+	l.change("handler.ts")
+	clock.advance(5 * time.Millisecond)
+	l.change("handler.ts")
+	clock.advance(3 * testWindow)
+	assert.Equal(t, [][]string{{"handler.ts"}}, p.all())
 }
 
-// A save right after another isn't lost: it's published when the window
-// ends, once, however many changes came in it.
-func TestChangeLimiterPublishesChangesInTheWindowOnceAtTheEnd(t *testing.T) {
-	l, p, path, clock := newTestLimiter(t)
-	l.change(path, false)
-	for i := range 3 {
-		clock.advance(testWindow / 10)
-		rewrite(t, path, 10+i)
-		l.change(path, false)
+// Changes that keep coming, however long for, are published once, a window
+// after the last.
+func TestChangeLimiterStartsTheWindowAgainAtEveryChange(t *testing.T) {
+	l, p, clock := newTestLimiter(t)
+	for range 20 {
+		l.change("handler.ts")
+		clock.advance(testWindow / 2)
 	}
-	assert.Equal(t, 1, p.count(), "nothing more until the window ends")
-	clock.advance(testWindow)
-	assert.Equal(t, 2, p.count(), "the window's changes are published when it ends")
-	clock.advance(2 * testWindow)
-	assert.Equal(t, 2, p.count(), "one publish for the whole window")
+	assert.Equal(t, 0, p.count(), "nothing while the changes keep coming")
+	clock.advance(testWindow / 2)
+	assert.Equal(t, 1, p.count(), "one publish once they stop")
+	clock.advance(3 * testWindow)
+	assert.Equal(t, 1, p.count())
 }
 
-// Whether changes fall in one window is the limiter's clock's, not how long
+// The window is the whole project's: changes to many files, one after the
+// other, are published together after the last, in one list with each file
+// once, in the order they first changed.
+func TestChangeLimiterWaitsForEveryFile(t *testing.T) {
+	l, p, clock := newTestLimiter(t)
+	for i := range 30 {
+		l.change(fmt.Sprintf("f%d.ts", i))
+		l.change("index.ts")
+		clock.advance(testWindow / 2)
+	}
+	assert.Equal(t, 0, p.count(), "nothing while any file keeps changing")
+	clock.advance(testWindow / 2)
+	require.Equal(t, 1, p.count(), "one publish for all the files")
+	files := p.all()[0]
+	assert.Len(t, files, 31)
+	assert.Equal(t, "f0.ts", files[0])
+	assert.Equal(t, "index.ts", files[1])
+	assert.Equal(t, "f29.ts", files[30])
+}
+
+// Whether a change falls in the window is the limiter's clock's, not how long
 // the machine took between them: a slow CI runner once took longer than the
-// window to write the file three times, and the test saw a second publish
-// (#389).
+// window between two changes, and the test saw a second publish (#389).
 func TestChangeLimiterWindowFollowsItsClock(t *testing.T) {
-	l, p, path, _ := newTestLimiter(t)
-	l.change(path, false)
+	l, p, _ := newTestLimiter(t)
+	l.change("handler.ts")
 	time.Sleep(testWindow + 50*time.Millisecond)
-	rewrite(t, path, 15)
-	l.change(path, false)
-	assert.Equal(t, 1, p.count(), "a change before the clock passes the window waits for it")
+	l.change("handler.ts")
+	assert.Equal(t, 0, p.count(), "the window waits for the clock")
 }
 
-// FSEvents can report one write as a create and then a modify. When the
-// file is as it was at the last publish, the second report is dropped.
-func TestChangeLimiterSkipsTheWindowWhenTheFileIsUnchanged(t *testing.T) {
-	l, p, path, clock := newTestLimiter(t)
-	l.change(path, false)
-	l.change(path, false)
-	clock.advance(3 * testWindow)
-	assert.Equal(t, 1, p.count())
-}
-
-func TestChangeLimiterDropsDiscoveryInTheWindow(t *testing.T) {
-	l, p, path, clock := newTestLimiter(t)
-	l.change(path, false)
-	rewrite(t, path, 20)
-	l.change(path, true)
-	clock.advance(3 * testWindow)
-	assert.Equal(t, 1, p.count())
-}
-
-// The walk can report a new file before its content is written, and the
-// write that follows is then a change: it's published when the window ends.
-func TestChangeLimiterPublishesAWriteAfterDiscovery(t *testing.T) {
-	l, p, path, clock := newTestLimiter(t)
-	l.change(path, true)
-	rewrite(t, path, 30)
-	l.change(path, false)
-	assert.Equal(t, 1, p.count(), "the write waits for the window")
+func TestChangeLimiterStartsAgainAfterAPublish(t *testing.T) {
+	l, p, clock := newTestLimiter(t)
+	l.change("handler.ts")
 	clock.advance(testWindow)
-	assert.Equal(t, 2, p.count())
-}
-
-func TestChangeLimiterPublishesAtOnceAfterTheWindow(t *testing.T) {
-	l, p, path, clock := newTestLimiter(t)
-	l.change(path, false)
-	clock.advance(testWindow + 20*time.Millisecond)
-	rewrite(t, path, 40)
-	l.change(path, false)
+	l.change("handler.ts")
+	assert.Equal(t, 1, p.count(), "the next change waits for its own window")
+	clock.advance(testWindow)
 	assert.Equal(t, 2, p.count())
 }
 
 func TestChangeLimiterPublishesNothingAfterClose(t *testing.T) {
-	l, p, path, clock := newTestLimiter(t)
-	l.change(path, false)
-	rewrite(t, path, 50)
-	l.change(path, false) // waits for the window
+	l, p, clock := newTestLimiter(t)
+	l.change("handler.ts") // waits for the window
 	l.close()
 	clock.advance(3 * testWindow)
-	l.change(path, false)
-	assert.Equal(t, 1, p.count(), "neither the waiting window nor a new change publishes")
+	l.change("handler.ts")
+	clock.advance(3 * testWindow)
+	assert.Equal(t, 0, p.count(), "neither the waiting window nor a new change publishes")
 }
 
-// A long sst dev session changes many files. Those whose window has passed
-// are forgotten, so the limiter doesn't keep one entry for every file ever
-// changed, and a file still waiting for its window to end is kept.
-func TestChangeLimiterForgetsFilesWhoseWindowPassed(t *testing.T) {
-	l, p, path, clock := newTestLimiter(t)
-	defer l.close()
-	dir := filepath.Dir(path)
+// A long sst dev session changes many files. Once published they are
+// forgotten, so the limiter doesn't keep every file changed in the session.
+func TestChangeLimiterForgetsWhatItPublished(t *testing.T) {
+	l, p, clock := newTestLimiter(t)
 	for i := range 100 {
-		l.change(filepath.Join(dir, fmt.Sprintf("old%d.ts", i)), false)
+		l.change(fmt.Sprintf("f%d.ts", i))
 	}
-	clock.advance(2 * testWindow)
-
-	l.change(path, false)
-	l.change(path, false) // pending until its window ends
+	clock.advance(testWindow)
+	require.Equal(t, 1, p.count())
+	assert.Len(t, p.all()[0], 100)
 	l.mu.Lock()
-	kept := len(l.files)
-	l.mu.Unlock()
-	assert.Equal(t, 1, kept, "files whose window passed are forgotten")
-
-	// a forgotten file's next change is still published at once
-	l.change(filepath.Join(dir, "old0.ts"), false)
-	assert.Equal(t, 102, p.count())
+	defer l.mu.Unlock()
+	assert.Empty(t, l.files)
+	assert.Empty(t, l.changed)
 }

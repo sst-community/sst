@@ -4,8 +4,33 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/sst/sst/v3/cmd/sst/mosaic/watcher"
 	"github.com/sst/sst/v3/pkg/bus"
 )
+
+// A deploy starts when asked for, or when the files that changed together
+// include one the config reads; changes to other files don't start one.
+func TestDeploys(t *testing.T) {
+	watched := map[string]bool{"/app/sst.config.ts": true, "/app/infra/api.ts": true}
+	cases := []struct {
+		name string
+		evt  interface{}
+		want bool
+	}{
+		{"asked for", &DeployRequestedEvent{}, true},
+		{"a file the config reads", &watcher.FilesChangedEvent{Paths: []string{"/app/infra/api.ts"}}, true},
+		{"one of many files the config reads", &watcher.FilesChangedEvent{Paths: []string{"/app/src/a.ts", "/app/src/b.ts", "/app/sst.config.ts"}}, true},
+		{"only files the config doesn't read", &watcher.FilesChangedEvent{Paths: []string{"/app/src/a.ts", "/app/src/b.ts"}}, false},
+		{"no files", &watcher.FilesChangedEvent{}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := deploys(c.evt, watched); got != c.want {
+				t.Errorf("deploys = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
 
 type publishInner struct {
 	Ptr *int

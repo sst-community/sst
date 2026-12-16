@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -386,7 +387,7 @@ func TestStartReportsFileInNewDirectoryOnce(t *testing.T) {
 		errCh <- Start(ctx, WatchConfig{Root: root, Watch: project.Watch{}})
 	}()
 	waitForWatcherReady(t, filepath.Join(root, "watcher-ready.txt"), events)
-	// Let the probe's own events pass the 500ms debounce.
+	// Let the probe's own changes be published before the new folder's.
 	time.Sleep(700 * time.Millisecond)
 
 	dir := filepath.Join(root, "src", "newpkg")
@@ -400,7 +401,7 @@ collect:
 	for {
 		select {
 		case evt := <-events:
-			if changed, ok := evt.(*FileChangedEvent); ok && changed.Path == path {
+			if changed, ok := evt.(*FilesChangedEvent); ok && slices.Contains(changed.Paths, path) {
 				n++
 			}
 		case <-deadline:

@@ -143,7 +143,7 @@ func TestWorkerRecordedLateIsLeftToFinishThroughARebuild(t *testing.T) {
 		}
 	}
 	time.Sleep(500 * time.Millisecond)
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	time.Sleep(500 * time.Millisecond)
 	close(release)
 	if err := <-reply; err != nil {
@@ -163,7 +163,7 @@ func TestRebuildThatCantStartAWorkerRecoversOnTheNextInvocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.runtime.failRuns.Store(true)
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	// the rebuild stops the worker, and starting it again fails
 	time.Sleep(500 * time.Millisecond)
 	h.runtime.failRuns.Store(false)

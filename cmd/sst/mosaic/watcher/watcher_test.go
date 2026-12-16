@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -211,6 +212,53 @@ func TestStartPicksUpImmediateEditsAfterNewFileDiscovery(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
+// A save that truncates the file and then writes it, as Node's fs.writeFile
+// and a shell redirection do, is one change, not one for the empty file and
+// one for the written one.
+func TestStartReportsATruncatingSaveOnce(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "src", "handler.go")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+	require.NoError(t, os.WriteFile(path, []byte("package main\n"), 0644))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := bus.SubscribeAll()
+	defer bus.Unsubscribe(events)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Start(ctx, WatchConfig{Root: root, Watch: project.Watch{}})
+	}()
+	waitForWatcherReady(t, filepath.Join(root, "watcher-ready.txt"), events)
+
+	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0644)
+	require.NoError(t, err)
+	// an editor writes after the truncate has been reported
+	time.Sleep(5 * time.Millisecond)
+	_, err = file.WriteString("package main\n\nfunc main() {}\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+
+	reported := 0
+	deadline := time.After(time.Second)
+collect:
+	for {
+		select {
+		case evt := <-events:
+			if changed, ok := evt.(*FilesChangedEvent); ok && slices.Contains(changed.Paths, path) {
+				reported++
+			}
+		case <-deadline:
+			break collect
+		}
+	}
+	assert.Equal(t, 1, reported)
+
+	cancel()
+	require.NoError(t, <-errCh)
+}
+
 func TestStartOnlyWatchesConfiguredPaths(t *testing.T) {
 	root := t.TempDir()
 	watchedDir := filepath.Join(root, "packages", "api")
@@ -276,7 +324,7 @@ func TestWatchLoopDrainsErrors(t *testing.T) {
 		done <- watchLoop(
 			ctx, events, errs, slog.Default(), root, []string{root}, nil, nil,
 			func(path string, publish bool) error { return nil },
-			func(path string, discovered bool) { published <- path },
+			func(path string) { published <- path },
 		)
 	}()
 
@@ -306,7 +354,7 @@ func TestWatchLoopStopsWhenErrorsCloses(t *testing.T) {
 		done <- watchLoop(
 			ctx, events, errs, slog.Default(), root, []string{root}, nil, nil,
 			func(path string, publish bool) error { return nil },
-			func(path string, discovered bool) {},
+			func(path string) {},
 		)
 	}()
 
@@ -349,8 +397,8 @@ func waitForFileChangedEvent(events <-chan interface{}, path string, timeout tim
 	for {
 		select {
 		case evt := <-events:
-			changed, ok := evt.(*FileChangedEvent)
-			if ok && changed.Path == path {
+			changed, ok := evt.(*FilesChangedEvent)
+			if ok && slices.Contains(changed.Paths, path) {
 				return true
 			}
 		case <-deadline:
@@ -481,8 +529,8 @@ func TestStartReportsGitHead(t *testing.T) {
 	waitForWatcherReady(t, filepath.Join(root, "watcher-ready.txt"), events)
 
 	// FSEvents can report the write above, made just before the stream
-	// started, and the 500ms debounce then drops a second write right after.
-	// Retry the write like the other tests do.
+	// started. Write again until the watcher reports a write, like the other
+	// tests do.
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		require.NoError(t, os.WriteFile(head, []byte(time.Now().String()), 0644))
@@ -502,8 +550,10 @@ func collectFileChangedEvents(events <-chan interface{}, window time.Duration) m
 	for {
 		select {
 		case evt := <-events:
-			if changed, ok := evt.(*FileChangedEvent); ok {
-				seen[changed.Path] = true
+			if changed, ok := evt.(*FilesChangedEvent); ok {
+				for _, path := range changed.Paths {
+					seen[path] = true
+				}
 			}
 		case <-deadline:
 			return seen
@@ -655,8 +705,10 @@ func TestStartListedPathStillSkipsNodeModulesInside(t *testing.T) {
 			for {
 				select {
 				case evt := <-events:
-					if changed, ok := evt.(*FileChangedEvent); ok {
-						seen[changed.Path] = true
+					if changed, ok := evt.(*FilesChangedEvent); ok {
+						for _, path := range changed.Paths {
+							seen[path] = true
+						}
 					}
 				case <-deadline:
 					break collect
@@ -769,8 +821,10 @@ collect:
 	for {
 		select {
 		case evt := <-events:
-			if changed, ok := evt.(*FileChangedEvent); ok {
-				seen[changed.Path] = true
+			if changed, ok := evt.(*FilesChangedEvent); ok {
+				for _, path := range changed.Paths {
+					seen[path] = true
+				}
 			}
 		case <-deadline:
 			break collect

@@ -16,8 +16,11 @@ import (
 	"github.com/sst/sst/v3/pkg/project"
 )
 
-type FileChangedEvent struct {
-	Path string
+// FilesChangedEvent lists the files that changed, once nothing in the project
+// has changed for a while (see changeLimiter): one event for a save, an
+// agent's edits or a checkout, however many files they wrote.
+type FilesChangedEvent struct {
+	Paths []string
 }
 
 type WatchConfig struct {
@@ -25,111 +28,84 @@ type WatchConfig struct {
 	Watch project.Watch
 }
 
-// changeLimiter publishes at most one change per file in each window. The
-// first change is published at once. Changes during the window are folded
-// into one more publish when it ends, so a quick second save isn't lost. That
-// one is skipped when the file's size and modification time are what they
-// were at the last publish: FSEvents can report one write as a create and
-// then a modify, and that shouldn't rebuild twice. This relies on the
-// modification time changing with each save, as it does with the nanosecond
-// times of APFS and ext4. Where times are coarser, like some network mounts,
-// a second save of the same size within the window isn't published; before
-// the limiter folded changes in, any second save within the window was
-// dropped. A file the walk discovered is only published once per window.
+// quiet is how long nothing in the project has to change before the changes
+// are published. A test shortens it.
+var quiet = time.Second
+
+// changeLimiter publishes the files that changed once nothing has changed for
+// a window: every change, to any file, starts the window again. A save that
+// truncates the file and then writes it, a formatter that rewrites it right
+// after, an agent that edits fifty files, or a checkout that rewrites
+// thousands, give one publish, of every file as it ends up, so sst dev builds
+// and deploys once, after the last change, not once per write and not from a
+// version in between. One publish for them all also keeps a checkout's
+// thousands of files from overflowing the bus, which drops what a subscriber
+// hasn't taken. A file the walk discovers is one more change, so its
+// content written right after joins the same publish.
 //
-// A file whose window has passed with nothing pending is forgotten, as its
-// next change is published at once either way, so files holds only those
-// changed in about the last window, not every file changed in the session.
+// What it costs: sst dev starts a build a window after the last change, not
+// at the first, and a file that never stops changing, such as a database or a
+// log inside the watched paths, holds back every publish until it stops.
+// watch.ignore leaves such a file out.
 type changeLimiter struct {
-	mu      sync.Mutex
-	window  time.Duration
-	files   map[string]fileChange
-	publish func(path string)
+	mu     sync.Mutex
+	window time.Duration
+	// the files changed since the last publish, in the order they first changed
+	files   []string
+	changed map[string]bool
+	// when the last change came, and whether a timer waits for the window to end
+	last    time.Time
+	waiting bool
+	publish func(paths []string)
 	closed  bool
-	// when files was last swept of the files it can forget
-	swept time.Time
 	// now and afterFunc are time.Now and time.AfterFunc, which a test replaces
 	// with a clock of its own
 	now       func() time.Time
 	afterFunc func(time.Duration, func())
 }
 
-type fileChange struct {
-	timestamp time.Time
-	stamp     fileStamp
-	pending   bool
-}
-
-type fileStamp struct {
-	exists bool
-	size   int64
-	mod    int64
-}
-
-func newChangeLimiter(window time.Duration, publish func(path string)) *changeLimiter {
+func newChangeLimiter(window time.Duration, publish func(paths []string)) *changeLimiter {
 	return &changeLimiter{
 		window:    window,
-		files:     map[string]fileChange{},
+		changed:   map[string]bool{},
 		publish:   publish,
 		now:       time.Now,
 		afterFunc: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 	}
 }
 
-func stampOf(path string) fileStamp {
-	info, err := os.Stat(path)
-	if err != nil {
-		return fileStamp{}
-	}
-	return fileStamp{exists: true, size: info.Size(), mod: info.ModTime().UnixNano()}
-}
-
-func (l *changeLimiter) change(path string, discovered bool) {
+func (l *changeLimiter) change(path string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
 		return
 	}
-
-	now := l.now()
-	if now.Sub(l.swept) > l.window {
-		l.swept = now
-		for p, f := range l.files {
-			if !f.pending && now.Sub(f.timestamp) > l.window {
-				delete(l.files, p)
-			}
-		}
+	if !l.changed[path] {
+		l.changed[path] = true
+		l.files = append(l.files, path)
 	}
-	last, ok := l.files[path]
-	if !ok || now.Sub(last.timestamp) > l.window {
-		l.files[path] = fileChange{timestamp: now, stamp: stampOf(path)}
-		l.publish(path)
-		return
+	l.last = l.now()
+	if !l.waiting {
+		l.waiting = true
+		l.afterFunc(l.window, l.flush)
 	}
-	if discovered || last.pending {
-		return
-	}
-	last.pending = true
-	l.files[path] = last
-	l.afterFunc(last.timestamp.Add(l.window).Sub(now), func() { l.flush(path) })
 }
 
-func (l *changeLimiter) flush(path string) {
+// flush publishes the changed files when the window has passed since the last
+// change, or waits for the rest of it.
+func (l *changeLimiter) flush() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	last, ok := l.files[path]
-	if l.closed || !ok || !last.pending {
+	if l.closed {
 		return
 	}
-
-	last.pending = false
-	stamp := stampOf(path)
-	if stamp == last.stamp {
-		l.files[path] = last
+	if rest := l.last.Add(l.window).Sub(l.now()); rest > 0 {
+		l.afterFunc(rest, l.flush)
 		return
 	}
-	l.files[path] = fileChange{timestamp: l.now(), stamp: stamp}
-	l.publish(path)
+	files := l.files
+	l.files, l.changed, l.waiting = nil, map[string]bool{}, false
+	l.publish(files)
 }
 
 // close stops publishing, including from a window still waiting to end, so a
@@ -437,8 +413,8 @@ func Start(ctx context.Context, config WatchConfig) error {
 	defer b.Close()
 	log.Info("watching", "backend", b.Name(), "recursive", b.Recursive())
 
-	limiter := newChangeLimiter(500*time.Millisecond, func(path string) {
-		bus.Publish(&FileChangedEvent{Path: path})
+	limiter := newChangeLimiter(quiet, func(paths []string) {
+		bus.Publish(&FilesChangedEvent{Paths: paths})
 	})
 	defer limiter.close()
 	publishChange := limiter.change
@@ -474,7 +450,7 @@ func Start(ctx context.Context, config WatchConfig) error {
 
 			if publish && isWatchedPath(roots, path) && !isIgnored(config.Root, ignore, path) {
 				log.Info("discovered new file in directory", "path", path)
-				publishChange(path, true)
+				publishChange(path)
 			}
 
 			return nil
@@ -510,7 +486,7 @@ func watchLoop(
 	listed []string,
 	ignore []string,
 	watchTree func(path string, publish bool) error,
-	publishChange func(path string, discovered bool),
+	publishChange func(path string),
 ) error {
 	for {
 		select {
@@ -560,7 +536,7 @@ func watchLoop(
 				continue
 			}
 			log.Info("file event", "path", event.Name, "op", event.Op)
-			publishChange(event.Name, false)
+			publishChange(event.Name)
 		case err, ok := <-errs:
 			if !ok {
 				return nil

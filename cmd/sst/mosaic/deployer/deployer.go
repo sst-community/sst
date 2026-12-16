@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"reflect"
+	"slices"
 
 	"github.com/sst/sst/v3/cmd/sst/mosaic/errors"
 	"github.com/sst/sst/v3/cmd/sst/mosaic/watcher"
@@ -23,7 +24,7 @@ func Start(ctx context.Context, p project.Program, server *server.Server, policy
 	log.Info("starting")
 	defer log.Info("done")
 	watchedFiles := make(map[string]bool)
-	events := bus.Subscribe(ctx, &watcher.FileChangedEvent{}, &DeployRequestedEvent{}, &project.BuildSuccessEvent{})
+	events := bus.Subscribe(ctx, &watcher.FilesChangedEvent{}, &DeployRequestedEvent{}, &project.BuildSuccessEvent{})
 	lastBuildHash := ""
 	for {
 		log.Info("waiting for trigger")
@@ -39,8 +40,8 @@ func Start(ctx context.Context, p project.Program, server *server.Server, policy
 					watchedFiles[file] = true
 				}
 				continue
-			case *watcher.FileChangedEvent, *DeployRequestedEvent:
-				if evt, ok := evt.(*watcher.FileChangedEvent); !ok || watchedFiles[evt.Path] {
+			case *watcher.FilesChangedEvent, *DeployRequestedEvent:
+				if deploys(evt, watchedFiles) {
 					log.Info("deploying")
 					err := p.Run(ctx, &project.StackInput{
 						Command:    "deploy",
@@ -61,6 +62,13 @@ func Start(ctx context.Context, p project.Program, server *server.Server, policy
 			continue
 		}
 	}
+}
+
+// deploys tells whether an event starts a deploy: a request does, and so do
+// changes that include a file the config reads, however many files they list.
+func deploys(evt interface{}, watchedFiles map[string]bool) bool {
+	changed, ok := evt.(*watcher.FilesChangedEvent)
+	return !ok || slices.ContainsFunc(changed.Paths, func(path string) bool { return watchedFiles[path] })
 }
 
 func publishFields(v interface{}) {
