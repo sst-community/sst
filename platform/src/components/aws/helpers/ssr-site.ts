@@ -1006,11 +1006,12 @@ export interface SsrFramework<B extends SiteBuild = SiteBuild> {
    */
   beforeBuild?(sitePath: string): void;
   /**
-   * Reads the build, from the site's folder as it's built.
+   * Reads the build, from the site's folder as it's built. It can take its
+   * time, like `SolidStart`'s, which parses Vite's config.
    *
    * @param owner The site, in messages: `the "Web" React site`.
    */
-  load(builtPath: string, owner: string): B;
+  load(builtPath: string, owner: string): B | Promise<B>;
   /**
    * Whether every build has a server. A site whose build may have none, like
    * a static Astro site, is made from `sometimesServingSiteParts()`, so each
@@ -1155,8 +1156,8 @@ export function createSsrSite<
       defaultBuildCommand(sitePath),
     environment: args.environment,
     link: args.link,
-  }).then((builtPath) => {
-    const build = framework.load(builtPath, owner);
+  }).then(async (builtPath) => {
+    const build = await framework.load(builtPath, owner);
     return { ...build, plan: normalizedPlan(build.plan) };
   });
   const built = builder.after(build, createFromBuild);

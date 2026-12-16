@@ -32,8 +32,12 @@ export function nitroSite(
     howToSet: string[] | ((outputPath: string) => string[]);
     /** The server function's description. */
     description: string;
-    /** The site's base path, read from its folder on this machine. */
-    base(outputPath: string): string | undefined;
+    /**
+     * The site's base path, read from its folder on this machine. Without it,
+     * the plan has none, for a framework that reads it once the build is
+     * loaded, like `SolidStart`, which parses Vite's config.
+     */
+    base?(outputPath: string): string | undefined;
     /**
      * Folders of the client's files whose paths are the server's, like
      * `_server`: they're removed, so their requests go to the server and not
@@ -64,7 +68,7 @@ export function nitroSite(
     outputPath,
     serves: true,
     plan: {
-      base: site.base(outputPath),
+      base: site.base?.(outputPath),
       assets: [
         {
           from: path.join(output, "public"),

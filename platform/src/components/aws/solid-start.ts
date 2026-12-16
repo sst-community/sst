@@ -2,7 +2,8 @@ import { ComponentResourceOptions, Input, Output } from "@pulumi/pulumi";
 import { type ComponentArgs, component } from "../parts-component";
 import type { Prettify } from "../component";
 import { nitroSite } from "./helpers/nitro";
-import { configValue } from "./helpers/site-build";
+import { configText } from "./helpers/site-build";
+import { isSolidStart2, solidStartBase } from "./helpers/solid-start-config";
 import type { SiteRouteArgs } from "./helpers/router";
 import {
   type SsrFramework,
@@ -101,7 +102,8 @@ export interface SolidStartArgs
   /**
    * Set in your SolidStart app. These are made available:
    *
-   * 1. In `vinxi build`, they are loaded into `process.env`.
+   * 1. In the build (`vite build` with SolidStart 2, `vinxi build` with SolidStart 1),
+   *    they are loaded into `process.env`.
    * 2. Locally while running through `sst dev`.
    *
    * :::tip
@@ -260,13 +262,35 @@ export interface SolidStartArgs
    * }
    * ```
    *
-   * You also need to set the `baseURL` property in your `app.config.ts` without a
-   * trailing slash.
+   * You also need to set the base path in your SolidStart app.
    *
    * :::caution
    * If routing to a path, you need to set that as the base path in your
    * SolidStart app as well.
    * :::
+   *
+   * With SolidStart 2, it's Vite's `base` in your `vite.config.ts`.
+   *
+   * ```js title="vite.config.ts" {2}
+   * export default defineConfig({
+   *   base: "/docs",
+   *   plugins: [solidStart(), nitro({ preset: "aws-lambda" })]
+   * });
+   * ```
+   *
+   * And your `Router` needs the same base, or every page is a not found page.
+   *
+   * ```tsx title="src/app.tsx" {2}
+   * <Router
+   *   base={import.meta.env.BASE_URL}
+   *   root={(props) => <Suspense>{props.children}</Suspense>}
+   * >
+   *   <FileRoutes />
+   * </Router>
+   * ```
+   *
+   * With SolidStart 1, it's the `baseURL` property in your `app.config.ts`, without a
+   * trailing slash.
    *
    * ```js title="app.config.ts" {3}
    * export default defineConfig({
@@ -323,7 +347,7 @@ export interface SolidStartArgs
    * }
    * ```
    *
-   * Also, make sure to set the baseURL in your `app.config.ts`, like above.
+   * Also, make sure to set the base path in your SolidStart app, like above.
    */
   router?: SiteRouteArgs;
 }
@@ -331,10 +355,29 @@ export interface SolidStartArgs
 /**
  * The `SolidStart` component lets you deploy a [SolidStart](https://start.solidjs.com) app to AWS.
  *
- * :::note
- * Your SolidStart app has to be built with Nitro's `aws-lambda` preset: set `server.preset`
- * to `"aws-lambda"` in your `app.config.ts`.
- * :::
+ * It works with SolidStart 2 and SolidStart 1. Your app has to build with Nitro's
+ * `aws-lambda` preset. With SolidStart 2, add Nitro to your `vite.config.ts`.
+ *
+ * ```js title="vite.config.ts"
+ * import { solidStart } from "@solidjs/start/config";
+ * import { nitro } from "nitro/vite";
+ * import { defineConfig } from "vite";
+ *
+ * export default defineConfig({
+ *   plugins: [
+ *     solidStart(),
+ *     nitro({ preset: "aws-lambda", awsLambda: { streaming: true } }),
+ *   ],
+ * });
+ * ```
+ *
+ * With SolidStart 1, set it in your `app.config.ts`.
+ *
+ * ```js title="app.config.ts"
+ * export default defineConfig({
+ *   server: { preset: "aws-lambda", awsLambda: { streaming: true } },
+ * });
+ * ```
  *
  * @example
  *
@@ -416,9 +459,10 @@ export interface SolidStartArgs
  *   `regions` to have it from the start.
  * - With `warm`, the server is warmed again when its code changes. SST 4's `SolidStart`
  *   warmed it on every deploy. The switch warms it once.
- * - The base path is read from `app.config` with any extension, like `.js` or `.mjs`, and
- *   it's what's in the quotes after `baseURL`. SST 4's `SolidStart` read only
- *   `app.config.ts`, and failed without it, and read on to the last quote of the line.
+ * - With SolidStart 1, the base path is read from `app.config` with any extension, like
+ *   `.js` or `.mjs`, and it's what's in the quotes after `baseURL`. SST 4's `SolidStart`
+ *   reads only `app.config.ts`, and reads on to the last quote of the line. With
+ *   SolidStart 2, both read Vite's `base` from `vite.config` the same way.
  */
 export class SolidStart extends component("sst:aws:SolidStart", parts) {
   private readonly siteUrl: Output<string>;
@@ -458,10 +502,30 @@ const solidStart: SsrFramework = {
   alwaysServes: true,
   // Nitro's client files aren't in a versioned folder
   versionedFiles: false,
-  load: (builtPath) =>
-    nitroSite(builtPath, {
+  async load(builtPath) {
+    const build = nitroSite(builtPath, {
       framework: "SolidStart",
-      howToSet: [
+      howToSet: howToSetPreset,
+      description: "Server handler for Solid",
+      // Requests to `_server` go to the server
+      serverPaths: ["_server"],
+      hasStaticRoutes: true,
+    });
+    // From Vite's `base` with SolidStart 2, or `baseURL` in the app's config
+    // with SolidStart 1, as Nitro's build says which it is
+    const base = await solidStartBase(build.outputPath);
+    return { ...build, plan: { ...build.plan, base } };
+  },
+};
+
+// Where the "aws-lambda" preset is set: with SolidStart 2 in `vite.config.ts`,
+// with SolidStart 1 in `app.config.ts`
+function howToSetPreset(outputPath: string) {
+  const solidStart1 =
+    configText(outputPath, "app.config") !== undefined &&
+    !isSolidStart2(outputPath);
+  return solidStart1
+    ? [
         "Set it in your `app.config.ts`:",
         "  // app.config.ts",
         "  export default defineConfig({",
@@ -470,12 +534,17 @@ const solidStart: SsrFramework = {
         "      awsLambda: { streaming: true }, // optional",
         "    },",
         "  });",
-      ],
-      description: "Server handler for Solid",
-      // From `baseURL` in the app's config
-      base: (outputPath) => configValue(outputPath, "app.config", "baseURL"),
-      // Requests to `_server` go to the server
-      serverPaths: ["_server"],
-      hasStaticRoutes: true,
-    }),
-};
+      ]
+    : [
+        "Add Nitro to your `vite.config.ts`:",
+        "  // vite.config.ts",
+        '  import { nitro } from "nitro/vite";',
+        "",
+        "  export default defineConfig({",
+        "    plugins: [",
+        "      solidStart(),",
+        '      nitro({ preset: "aws-lambda", awsLambda: { streaming: true } }),',
+        "    ],",
+        "  });",
+      ];
+}
