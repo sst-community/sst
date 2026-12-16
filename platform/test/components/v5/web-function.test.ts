@@ -1537,6 +1537,35 @@ describe("WebFunction", () => {
       });
     });
 
+    // As #384 does for SST 4's: removing the router deletes the store
+    it("deletes what it writes into the router's store with the store the router created", async () => {
+      const { Router } = await import("../../../src/components/aws/router");
+      new WebFunction("Web", {
+        entrypoint: "src/server.ts",
+        router: { instance: new Router("MyRouter") },
+      });
+      const given = new Router("Given", {
+        edge: {
+          viewerRequest: {
+            injection: "",
+            kvStore: "arn:aws:cloudfront::123456789012:key-value-store/mine",
+          },
+        },
+      });
+      new WebFunction("Mine", {
+        entrypoint: "src/server.ts",
+        router: { instance: given },
+      });
+      await pulumi.settle();
+
+      const store = expect.stringMatching(/KeyValueStore::MyRouterKvStore$/);
+      expect(resource("WebRouteKey").options.deletedWith).toEqual(store);
+      expect(resource("WebRoutesUpdate").options.deletedWith).toEqual(store);
+      // A store the router is given outlives it
+      expect(resource("MineRouteKey").options.deletedWith).toBeUndefined();
+      expect(resource("MineRoutesUpdate").options.deletedWith).toBeUndefined();
+    });
+
     it("refuses domain next to it, and authorization none", async () => {
       const instance = await newRouter();
       expect(

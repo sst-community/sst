@@ -164,11 +164,14 @@ export const ssrSiteParts = () => ({
   ),
   /**
    * What the site keeps in the CloudFront key-value store that routes its
-   * requests: the paths that go to S3, and where its servers are.
+   * requests: the paths that go to S3, and where its servers are. Behind a
+   * `Router` that created its store, it's deleted together with that store:
+   * removing both doesn't take it out of the store first.
    */
   kvKeys: KvKeys,
   /**
    * The site's entry in the routes of the `Router` it's served through.
+   * Deleted together with the store, like `kvKeys`.
    */
   routesUpdate: optional(KvRoutesUpdate),
   /**
@@ -1180,43 +1183,49 @@ export function createSsrSite<
     region: getRegionOutput({}, { parent: self }).region,
   });
 
-  const kvKeys = builder.part("kvKeys", {
-    store: routing.kvStoreArn,
-    namespace,
-    entries: all([
-      builtOutput,
-      bucket.nodes.bucket.bucketRegionalDomainName,
-      timeout,
-      routing.protection,
-      routing.pathPrefix,
-    ]).apply(([built, bucketDomain, timeout, protection, pathPrefix]) =>
-      all([
-        built.servers.map(({ region, server }) => ({
-          region,
-          url: server.url,
-        })),
-        built.imageOptimizer?.url,
-      ]).apply(([servers, imageOptimizerUrl]) =>
-        siteKvEntries({
-          name,
-          plan: built.plan,
-          outputPath: built.outputPath,
-          bucketDomain,
-          timeout,
-          protection,
-          pathPrefix,
-          servers,
-          imageOptimizerUrl,
-        }),
+  const kvOpts = { deletedWith: routing.deletedWith };
+  const kvKeys = builder.part(
+    "kvKeys",
+    {
+      store: routing.kvStoreArn,
+      namespace,
+      entries: all([
+        builtOutput,
+        bucket.nodes.bucket.bucketRegionalDomainName,
+        timeout,
+        routing.protection,
+        routing.pathPrefix,
+      ]).apply(([built, bucketDomain, timeout, protection, pathPrefix]) =>
+        all([
+          built.servers.map(({ region, server }) => ({
+            region,
+            url: server.url,
+          })),
+          built.imageOptimizer?.url,
+        ]).apply(([servers, imageOptimizerUrl]) =>
+          siteKvEntries({
+            name,
+            plan: built.plan,
+            outputPath: built.outputPath,
+            bucketDomain,
+            timeout,
+            protection,
+            pathPrefix,
+            servers,
+            imageOptimizerUrl,
+          }),
+        ),
       ),
-    ),
-    purge,
-  });
+      purge,
+    },
+    kvOpts,
+  );
 
   const routesUpdate = routing.route
     ? builder.part(
         "routesUpdate",
         siteRoutesUpdateArgs(routing.route, namespace),
+        kvOpts,
       )
     : undefined;
 
@@ -1312,11 +1321,12 @@ export function createSsrSite<
     );
     if (!routed) return standalone();
 
-    const { route, signs, pathPrefix } = routed;
+    const { route, signs, pathPrefix, deletedWith } = routed;
     return {
       route,
       signs,
       pathPrefix,
+      deletedWith,
       protection: route.routerProtection as Output<ProtectionConfig>,
       kvStoreArn: route.routerKvStoreArn,
       distributionId: route.routerDistributionId,
@@ -1349,6 +1359,7 @@ export function createSsrSite<
     return {
       route: undefined,
       signs: isSigning(protection.mode),
+      deletedWith: undefined,
       pathPrefix: output(undefined as string | undefined),
       protection: output(protection as ProtectionConfig),
       kvStoreArn,

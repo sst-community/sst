@@ -162,12 +162,14 @@ const parts = {
   /**
    * What the router needs to know to reach the endpoint, stored in the router's key
    * value store. Created with `router`, and in `sst dev` only with `dev.live` or
-   * `dev: false`.
+   * `dev: false`. When the router created the store, it's deleted together with the
+   * store: removing both doesn't take it out of the store first.
    */
   routeKey: optional(KvKeys),
   /**
    * The entry for the endpoint in the router's list of routes. Created with `router`,
-   * and in `sst dev` only with `dev.live` or `dev: false`.
+   * and in `sst dev` only with `dev.live` or `dev: false`. Deleted together with the
+   * store, like `routeKey`.
    */
   routesUpdate: optional(KvRoutesUpdate),
 };
@@ -1785,7 +1787,7 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
     // URL, with the route's domain and path.
     function createRoute() {
       if (!router) return;
-      const { route } = routeOf(router, option("router.instance"));
+      const { route, deletedWith } = routeOf(router, option("router.instance"));
       // The router is checked before anything is written: each part reads
       // from what's checked
       const checked = route.apply((route) =>
@@ -1813,53 +1815,61 @@ export class WebFunction extends component("sst:aws:WebFunction", parts) {
         )
         .digest("hex")
         .substring(0, 4);
-      self.part("routeKey", {
-        store: checked.routerKvStoreArn,
-        namespace: routeNamespace,
-        entries: all([endpoint.domainName, checked, settings.seconds]).apply(
-          ([domainName, route, seconds]) => ({
-            metadata: JSON.stringify({
-              host: domainName,
-              rewrite: route.rewrite,
-              origin: {
-                // Signed whatever the router's protection, keeping the
-                // viewer's `Authorization`
-                originAccessControlConfig: {
-                  enabled: true,
-                  signingBehavior: "always-amz-auth",
-                  signingProtocol: "sigv4",
-                  originType: "lambda",
+      self.part(
+        "routeKey",
+        {
+          store: checked.routerKvStoreArn,
+          namespace: routeNamespace,
+          entries: all([endpoint.domainName, checked, settings.seconds]).apply(
+            ([domainName, route, seconds]) => ({
+              metadata: JSON.stringify({
+                host: domainName,
+                rewrite: route.rewrite,
+                origin: {
+                  // Signed whatever the router's protection, keeping the
+                  // viewer's `Authorization`
+                  originAccessControlConfig: {
+                    enabled: true,
+                    signingBehavior: "always-amz-auth",
+                    signingProtocol: "sigv4",
+                    originType: "lambda",
+                  },
+                  connectionAttempts: route.connectionAttempts,
+                  // As long as the web function can run, up to 60 seconds, as
+                  // the distribution of `domain` waits
+                  timeouts: {
+                    connectionTimeout: route.connectionTimeout
+                      ? toSeconds(route.connectionTimeout)
+                      : undefined,
+                    readTimeout: route.readTimeout
+                      ? toSeconds(route.readTimeout)
+                      : Math.min(seconds, 60),
+                    keepAliveTimeout: route.keepAliveTimeout
+                      ? toSeconds(route.keepAliveTimeout)
+                      : undefined,
+                  },
                 },
-                connectionAttempts: route.connectionAttempts,
-                // As long as the web function can run, up to 60 seconds, as
-                // the distribution of `domain` waits
-                timeouts: {
-                  connectionTimeout: route.connectionTimeout
-                    ? toSeconds(route.connectionTimeout)
-                    : undefined,
-                  readTimeout: route.readTimeout
-                    ? toSeconds(route.readTimeout)
-                    : Math.min(seconds, 60),
-                  keepAliveTimeout: route.keepAliveTimeout
-                    ? toSeconds(route.keepAliveTimeout)
-                    : undefined,
-                },
-              },
+              }),
             }),
-          }),
-        ),
-        purge: false,
-      });
-      self.part("routesUpdate", {
-        store: checked.routerKvStoreArn,
-        namespace: checked.routerKvNamespace,
-        key: "routes",
-        entry: checked.apply((route) =>
-          ["url", routeNamespace, route.hostPattern, route.pathPrefix].join(
-            ",",
           ),
-        ),
-      });
+          purge: false,
+        },
+        { deletedWith },
+      );
+      self.part(
+        "routesUpdate",
+        {
+          store: checked.routerKvStoreArn,
+          namespace: checked.routerKvNamespace,
+          key: "routes",
+          entry: checked.apply((route) =>
+            ["url", routeNamespace, route.hostPattern, route.pathPrefix].join(
+              ",",
+            ),
+          ),
+        },
+        { deletedWith },
+      );
       self.part("resourcePolicy", {
         resourceArn: fn.arn,
         policy: all([endpoint.arn, checked.routerDistributionArn]).apply(

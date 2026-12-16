@@ -611,6 +611,22 @@ describe("StaticSite", () => {
     expect(await pulumi.resolve(web.url)).toBe("https://example.com/docs");
   });
 
+  // As #384 does for SST 4's: removing the router deletes the store
+  it("deletes what it writes into a router's store with the store the router created", async () => {
+    new Site("Web", {
+      path: "web",
+      router: { instance: new Router("Router") },
+    });
+    new Site("Own", { path: "web" });
+    await pulumi.settle();
+
+    const store = expect.stringMatching(/KeyValueStore::RouterKvStore$/);
+    expect(resource("WebKvKeys").options.deletedWith).toEqual(store);
+    expect(resource("WebRoutesUpdate").options.deletedWith).toEqual(store);
+    // In a store of its own, which a router doesn't delete
+    expect(resource("OwnKvKeys").options.deletedWith).toBeUndefined();
+  });
+
   it("runs on your machine in sst dev", async () => {
     // @ts-ignore
     global.$dev = true;

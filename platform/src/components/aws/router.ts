@@ -110,12 +110,15 @@ const parts = {
   invalidation: optional(DistributionInvalidation),
   /**
    * Where each route of `route()` and `routeBucket()` goes, in the KeyValueStore, by
-   * the route's pattern.
+   * the route's pattern. When the router created the store, it's deleted together
+   * with the store: removing the router doesn't take each route out of the store
+   * first.
    */
   routeKey: many(KvKeys),
   /**
    * What adds each route of `route()` and `routeBucket()` to the router's list of
-   * routes, by the route's pattern.
+   * routes, by the route's pattern. Deleted together with the store, like
+   * `routeKey`.
    */
   routesUpdate: many(KvRoutesUpdate),
 };
@@ -902,6 +905,11 @@ export interface RouterArgs extends ComponentArgs<typeof parts> {
 // referenced with `get` reads them from its distribution's tags.
 interface Routing {
   kvStoreArn: Output<string>;
+  /**
+   * The store, when the router created it: what's written into it is deleted
+   * with it. Not set for a store the router is given, which outlives it.
+   */
+  ownStore?: cloudfront.KeyValueStore;
   kvNamespace: Input<string>;
   protection: Input<Protection>;
   signs: boolean | Output<boolean>;
@@ -1165,6 +1173,12 @@ export class Router extends component("sst:aws:Router", parts) {
     const builder = this.builder();
 
     const kvStoreArn = routingStore(builder, edge, args.existing, owner);
+    // A store that's given, in `edge` or `existing`, outlives the router
+    const ownStore =
+      edge.viewerRequest?.kvStore === undefined &&
+      args.existing?.kvStore === undefined
+        ? this.nodes.kvStore
+        : undefined;
     createServerDistribution(builder, {
       name,
       owner,
@@ -1200,6 +1214,7 @@ async function handler(event) {
 
     return {
       kvStoreArn,
+      ownStore,
       kvNamespace: namespace,
       protection,
       signs: isSigning(protection.mode),
@@ -1433,6 +1448,18 @@ async function handler(event) {
   /** @internal */
   public get _kvStoreArn() {
     return this.routing.kvStoreArn;
+  }
+
+  /**
+   * What the entries a route writes into the router's store are deleted with:
+   * the store, when the router created it. Removing the router deletes the
+   * store, so the entries aren't deleted one by one first, as #384 does for
+   * SST 4's. Undefined for a store that outlives the router: one it was
+   * given, or one of a router referenced with `get`.
+   * @internal
+   */
+  public get _kvDeletedWith() {
+    return this.routing.ownStore;
   }
 
   /** @internal */
@@ -1722,18 +1749,29 @@ async function handler(event) {
     metadata: Output<string>,
   ) {
     const { host, path } = parsePattern(pattern);
-    this.part("routeKey", pattern, {
-      store: this.routing.kvStoreArn,
-      namespace,
-      entries: { metadata },
-      purge: false,
-    });
-    this.part("routesUpdate", pattern, {
-      store: this.routing.kvStoreArn,
-      namespace: this.routing.kvNamespace,
-      key: "routes",
-      entry: [type, namespace, host, path].join(","),
-    });
+    const opts = { deletedWith: this._kvDeletedWith };
+    this.part(
+      "routeKey",
+      pattern,
+      {
+        store: this.routing.kvStoreArn,
+        namespace,
+        entries: { metadata },
+        purge: false,
+      },
+      opts,
+    );
+    this.part(
+      "routesUpdate",
+      pattern,
+      {
+        store: this.routing.kvStoreArn,
+        namespace: this.routing.kvNamespace,
+        key: "routes",
+        entry: [type, namespace, host, path].join(","),
+      },
+      opts,
+    );
   }
 
   /** @internal */

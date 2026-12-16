@@ -4411,6 +4411,8 @@ export class Router extends Router_base {
     static get(name: string, distributionID: Input_2<string>, opts?: ComponentResourceOptions): Router;
     // @internal (undocumented)
     get _hasInlineRoutes(): OutputInstance<boolean>;
+    // @internal
+    get _kvDeletedWith(): KeyValueStore | undefined;
     // @internal (undocumented)
     get _kvNamespace(): Output<string>;
     // @internal (undocumented)

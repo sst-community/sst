@@ -42,7 +42,11 @@ import {
 import { Permission, permission } from "../../../../../src/components/aws/permission";
 import { KvKeys } from "./providers/kv-keys";
 import { KvRoutesUpdate } from "./providers/kv-routes-update";
-import { normalizeRouteArgs, RouterRouteArgs } from "./router";
+import {
+  normalizeRouteArgs,
+  routerKvDeletedWith,
+  RouterRouteArgs,
+} from "./router";
 import { Vpc } from "./vpc";
 import { warnOnce } from "../../../../../src/util/warn";
 
@@ -1767,7 +1771,7 @@ export class WebFunction extends Component implements Link.Linkable {
           ),
           purge: false,
         },
-        { parent: self },
+        { parent: self, deletedWith: routerKvDeletedWith(args.router) },
       );
       new KvRoutesUpdate(
         `${name}RoutesUpdate`,
@@ -1781,7 +1785,7 @@ export class WebFunction extends Component implements Link.Linkable {
             ),
           ),
         },
-        { parent: self },
+        { parent: self, deletedWith: routerKvDeletedWith(args.router) },
       );
 
       const resourcePolicy = new lambdaweb.ResourcePolicy(

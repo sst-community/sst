@@ -1463,6 +1463,7 @@ export class Router extends Component implements Link.Linkable {
   private hasInlineRoutes: Output<boolean>;
   private _protectionMode: Output<ProtectionConfig>;
   private forwardsAuthorization: Output<boolean>;
+  private createsKvStore: boolean;
 
   constructor(
     name: string,
@@ -1483,6 +1484,7 @@ export class Router extends Component implements Link.Linkable {
       this.hasInlineRoutes = ref.hasInlineRoutes;
       this._protectionMode = ref.protection;
       this.forwardsAuthorization = ref.forwardsAuthorization;
+      this.createsKvStore = false;
       registerOutputs();
       return;
     }
@@ -1521,8 +1523,19 @@ export class Router extends Component implements Link.Linkable {
     this._protectionMode = protection;
     // Only the lazy routes' cache policy forwards `authorization`.
     this.forwardsAuthorization = output(!hasInlineRoutes);
+    this.createsKvStore = !hasInlineRoutes && !hasUserKvStore();
     createInvalidation();
     registerOutputs();
+
+    // An `edge` or `viewerRequest` that isn't known yet counts as bringing its own store.
+    function hasUserKvStore() {
+      const unknown = (v: unknown) =>
+        Output.isInstance(v) || v instanceof Promise;
+      if (unknown(args.edge)) return true;
+      const viewerRequest = args.edge?.viewerRequest;
+      if (unknown(viewerRequest)) return true;
+      return !!viewerRequest?.kvStore;
+    }
 
     function createInvalidation() {
       if (!args.invalidation) return;
@@ -2511,6 +2524,17 @@ async function handler(event) {
     return this.kvNamespace;
   }
 
+  /**
+   * What the KV writers of a route are deleted with: this Router, when it created its
+   * KeyValueStore. Removing the Router deletes the store, so its keys needn't be
+   * deleted one by one first.
+   *
+   * @internal
+   */
+  public get _kvDeletedWith(): Router | undefined {
+    return this.createsKvStore ? this : undefined;
+  }
+
   /** @internal */
   public get _hasInlineRoutes() {
     return this.hasInlineRoutes;
@@ -2621,6 +2645,7 @@ async function handler(event) {
           {
             store: this.kvStoreArn!,
             routerNamespace: this.kvNamespace!,
+            deletedWith: this._kvDeletedWith,
             pattern,
             url,
             routeArgs: args,
@@ -2707,6 +2732,7 @@ async function handler(event) {
           {
             store: this.kvStoreArn!,
             routerNamespace: this.kvNamespace!,
+            deletedWith: this._kvDeletedWith,
             pattern,
             bucket,
             routeArgs: args,
@@ -2993,6 +3019,22 @@ export type RouterRouteArgsDeprecated = {
   domain?: Input<string>;
   path?: Input<string>;
 };
+
+/**
+ * The Router that the KV writers of a site or function route are deleted with, when it's
+ * passed as a Router and not as an output.
+ *
+ * @internal
+ */
+export function routerKvDeletedWith(
+  route?: Input<RouterRouteArgs>,
+  routeDeprecated?: Input<RouterRouteArgsDeprecated>,
+): Router | undefined {
+  const args = route ?? routeDeprecated;
+  if (!args || Output.isInstance(args) || args instanceof Promise) return;
+  const instance = "instance" in args ? args.instance : args.router;
+  return instance instanceof Router ? instance._kvDeletedWith : undefined;
+}
 
 export function normalizeRouteArgs(
   route?: Input<RouterRouteArgs>,

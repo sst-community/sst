@@ -580,6 +580,28 @@ export function ssrSiteSuite(
       expect(names()).toContain(`${S}ServerUseast1Function`);
     });
 
+    // As #384 does for SST 4's: removing the router deletes the store
+    it("deletes what it writes into a router's store with the store the router created", async () => {
+      new Site(S, {
+        path: site,
+        buildCommand: "true",
+        router: { instance: new Router("Router") },
+      });
+      await pulumi.settle();
+
+      const store = expect.stringMatching(/KeyValueStore::RouterKvStore$/);
+      expect(resource(`${S}KvKeys`).options.deletedWith).toEqual(store);
+      expect(resource(`${S}RoutesUpdate`).options.deletedWith).toEqual(store);
+    });
+
+    it("deletes what it writes into its own store entry by entry", async () => {
+      new Site(S, { path: site, buildCommand: "true" });
+      await pulumi.settle();
+
+      expect(names()).toContain(`${S}KvStore`);
+      expect(resource(`${S}KvKeys`).options.deletedWith).toBeUndefined();
+    });
+
     it("runs on your machine in sst dev", async () => {
       // @ts-ignore
       global.$dev = true;

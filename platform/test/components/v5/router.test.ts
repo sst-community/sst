@@ -762,11 +762,97 @@ describe("Router", () => {
     ).toThrow(/pattern of a route of the "MyRouter" router .* named after it/);
   });
 
-  it("refuses a second route with the same pattern", () => {
+  it("refuses a second route with the same pattern", async () => {
     const router = new Router("MyRouter").route("/api", "https://a.example");
     expect(() => router.route("/api", "https://b.example")).toThrow(
       /"MyRouter" already has a route named "\/api"/,
     );
+    await pulumi.settle();
+  });
+
+  // As #384 does for SST 4's: removing a router that created its store deletes
+  // the store, so what its routes wrote into it isn't deleted entry by entry
+  // first. A route taken off a router that stays is still deleted.
+  describe("deletes what its routes write with the store it created", () => {
+    // What each route wrote into the store, with what it's deleted with
+    const writers = () =>
+      pulumi.resources
+        .filter(
+          (r) =>
+            r.type === "sst:aws:KvKeys" || r.type === "sst:aws:KvRoutesUpdate",
+        )
+        .map((r) => [r.name, r.options.deletedWith] as const);
+    const withStore = (router: string) =>
+      expect.stringMatching(
+        new RegExp(
+          `aws:cloudfront/keyValueStore:KeyValueStore::${router}KvStore$`,
+        ),
+      );
+
+    it("for route() and routeBucket()", async () => {
+      new Router("MyRouter")
+        .route("/api", "https://api.example.com")
+        .routeBucket("/files", new Bucket("Files", { access: "cloudfront" }));
+      await pulumi.settle();
+
+      expect(writers()).toHaveLength(4);
+      for (const [, deletedWith] of writers())
+        expect(deletedWith).toEqual(withStore("MyRouter"));
+    });
+
+    it("for a function served through it", async () => {
+      const router = new Router("MyRouter");
+      new Function("Api", {
+        handler: "src/api.handler",
+        url: { router: { instance: router, path: "/api" } },
+      });
+      await pulumi.settle();
+
+      expect(writers().map(([name]) => name)).toEqual(
+        expect.arrayContaining(["ApiRouteKey", "ApiRoutesUpdate"]),
+      );
+      expect(writers()).toHaveLength(2);
+      for (const [, deletedWith] of writers())
+        expect(deletedWith).toEqual(withStore("MyRouter"));
+    });
+
+    it("but not with a store it's given, which outlives it", async () => {
+      new Router("Given", {
+        edge: { viewerRequest: { injection: "", kvStore: STORE_ARN } },
+      }).route("/api", "https://api.example.com");
+      new Router("Existing", { existing: { kvStore: "their-store" } }).route(
+        "/api",
+        "https://api.example.com",
+      );
+      const shared = Router.get("Shared", "E2IDLMESRN6V62").route(
+        "/api",
+        "https://api.example.com",
+      );
+      new Function("Api", {
+        handler: "src/api.handler",
+        url: { router: { instance: shared } },
+      });
+      await pulumi.settle();
+
+      expect(writers()).toHaveLength(8);
+      for (const [, deletedWith] of writers())
+        expect(deletedWith).toBeUndefined();
+    });
+
+    it("unless a transform takes it off", async () => {
+      new Router("MyRouter", {
+        transform: {
+          routeKey: (_args, opts) => {
+            opts.deletedWith = undefined;
+          },
+        },
+      }).route("/api", "https://api.example.com");
+      await pulumi.settle();
+
+      const [key, update] = writers().sort(([a], [b]) => a.localeCompare(b));
+      expect(key[1]).toBeUndefined();
+      expect(update[1]).toEqual(withStore("MyRouter"));
+    });
   });
 
   it("says plainly whether it signs, and reads it from a referenced router's tags", async () => {

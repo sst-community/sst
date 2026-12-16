@@ -73,10 +73,13 @@ const parts = () => ({
   /**
    * What the site keeps in the CloudFront key-value store that routes its
    * requests: its files, and where they are. Not with `edgeRouting: false`.
+   * Behind a `Router` that created its store, it's deleted together with that
+   * store: removing both doesn't take it out of the store first.
    */
   kvKeys: optional(KvKeys),
   /**
    * The site's entry in the routes of the `Router` it's served through.
+   * Deleted together with the store, like `kvKeys`.
    */
   routesUpdate: optional(KvRoutesUpdate),
   /**
@@ -1246,38 +1249,45 @@ export class StaticSite extends component("sst:aws:StaticSite", parts) {
       region: getRegionOutput({}, { parent: self }).region,
     });
 
+    const kvOpts = { deletedWith: routing.deletedWith };
     const kvKeys = routing.kvStoreArn
-      ? this.part("kvKeys", {
-          store: routing.kvStoreArn,
-          namespace,
-          entries: all([
-            outputDir,
-            args.assets?.routes,
-            assetsPath,
-            bucketDomain,
-            routing.pathPrefix,
-          ]).apply(
-            ([outputDir, routes, assetsPath, bucketDomain, pathPrefix]) =>
-              kvEntriesOf({
-                outputDir,
-                routes: (routes ?? []).map(
-                  (route) => "/" + route.replace(/^\//, "").replace(/\/$/, ""),
-                ),
-                assetsPath,
-                bucketDomain,
-                errorPage,
-                hasErrorPage: Boolean(errorPageArg),
-                pathPrefix,
-              }),
-          ),
-          purge,
-        })
+      ? this.part(
+          "kvKeys",
+          {
+            store: routing.kvStoreArn,
+            namespace,
+            entries: all([
+              outputDir,
+              args.assets?.routes,
+              assetsPath,
+              bucketDomain,
+              routing.pathPrefix,
+            ]).apply(
+              ([outputDir, routes, assetsPath, bucketDomain, pathPrefix]) =>
+                kvEntriesOf({
+                  outputDir,
+                  routes: (routes ?? []).map(
+                    (route) =>
+                      "/" + route.replace(/^\//, "").replace(/\/$/, ""),
+                  ),
+                  assetsPath,
+                  bucketDomain,
+                  errorPage,
+                  hasErrorPage: Boolean(errorPageArg),
+                  pathPrefix,
+                }),
+            ),
+            purge,
+          },
+          kvOpts,
+        )
       : undefined;
 
     const routesUpdate = routing.route
       ? this.part(
           "routesUpdate",
           siteRoutesUpdateArgs(routing.route, namespace),
+          kvOpts,
         )
       : undefined;
 
@@ -1305,10 +1315,11 @@ export class StaticSite extends component("sst:aws:StaticSite", parts) {
       );
       if (!routed) return standalone();
 
-      const { route, pathPrefix } = routed;
+      const { route, pathPrefix, deletedWith } = routed;
       return {
         route,
         pathPrefix,
+        deletedWith,
         kvStoreArn: route.routerKvStoreArn as Output<string> | undefined,
         distributionId: route.routerDistributionId,
         url: route.routerUrl,
@@ -1376,6 +1387,7 @@ export class StaticSite extends component("sst:aws:StaticSite", parts) {
       return {
         route: undefined,
         pathPrefix: output(undefined as string | undefined),
+        deletedWith: undefined,
         kvStoreArn,
         distributionId: cdn.nodes.distribution.id,
         url: all([cdn.domainUrl, cdn.url]).apply(

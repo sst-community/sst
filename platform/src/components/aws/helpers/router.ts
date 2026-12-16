@@ -185,9 +185,10 @@ export interface RouteArgs extends SiteRouteArgs {
 
 /**
  * What a component served through a router needs to know of it: the route,
- * with where the router keeps its routes and its URL, and whether it signs
- * its requests to the component (`signs`). The router has to be a plain
- * value.
+ * with where the router keeps its routes and its URL, whether it signs its
+ * requests to the component (`signs`), and what the entries the component
+ * writes into the router's store are deleted with (`deletedWith`). The router
+ * has to be a plain value.
  *
  * A `Router` says whether it signs as a plain value, from its settings, so
  * what depends on it can be created directly, or as an output when it's
@@ -235,6 +236,11 @@ export function routeOf(route: RouteArgs, what = `The router's "instance"`) {
       };
     }),
     signs,
+    /**
+     * The router's store, when the router created it: what's written into it
+     * is deleted with it, so removing both doesn't delete each entry first.
+     */
+    deletedWith: router._kvDeletedWith,
   };
 }
 

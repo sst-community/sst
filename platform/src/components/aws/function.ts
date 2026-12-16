@@ -136,11 +136,13 @@ const parts = {
   urlInvoke: optional(lambda.Permission),
   /**
    * What the router needs to know to reach the function's URL, stored in the router's
-   * key value store.
+   * key value store. When the router created the store, it's deleted together with the
+   * store: removing both doesn't take it out of the store first.
    */
   routeKey: optional(KvKeys),
   /**
-   * The entry for the function's URL in the router's list of routes.
+   * The entry for the function's URL in the router's list of routes. Deleted together
+   * with the store, like `routeKey`.
    */
   routesUpdate: optional(KvRoutesUpdate),
   /**
@@ -2752,55 +2754,64 @@ export class Function extends component("sst:aws:Function", parts) {
         .update(`${context().app.name}-${context().app.stage}-${name}`)
         .digest("hex")
         .substring(0, 4);
-      self.part("routeKey", {
-        store: route.routerKvStoreArn,
-        namespace: routeNamespace,
-        entries: all([fnUrl.functionUrl, isOac, route]).apply(
-          ([fnUrlValue, oac, route]) => {
-            const timeouts = [
-              "connectionTimeout" as const,
-              "readTimeout" as const,
-              "keepAliveTimeout" as const,
-            ].flatMap((k) => {
-              const value = route[k];
-              return value ? [[k, toSeconds(value)]] : [];
-            });
-            return {
-              metadata: JSON.stringify({
-                host: new URL(fnUrlValue).host,
-                rewrite: route.rewrite,
-                origin: {
-                  ...(oac
-                    ? {
-                        originAccessControlConfig: {
-                          enabled: true,
-                          signingBehavior: "always",
-                          signingProtocol: "sigv4",
-                          originType: "lambda",
-                        },
-                      }
-                    : {}),
-                  connectionAttempts: route.connectionAttempts,
-                  ...(timeouts.length
-                    ? { timeouts: Object.fromEntries(timeouts) }
-                    : {}),
-                },
-              }),
-            };
-          },
-        ),
-        purge: false,
-      });
-      self.part("routesUpdate", {
-        store: route.routerKvStoreArn,
-        namespace: route.routerKvNamespace,
-        key: "routes",
-        entry: route.apply((route) =>
-          ["url", routeNamespace, route.hostPattern, route.pathPrefix].join(
-            ",",
+      const kvOpts = { deletedWith: url.router?.deletedWith };
+      self.part(
+        "routeKey",
+        {
+          store: route.routerKvStoreArn,
+          namespace: routeNamespace,
+          entries: all([fnUrl.functionUrl, isOac, route]).apply(
+            ([fnUrlValue, oac, route]) => {
+              const timeouts = [
+                "connectionTimeout" as const,
+                "readTimeout" as const,
+                "keepAliveTimeout" as const,
+              ].flatMap((k) => {
+                const value = route[k];
+                return value ? [[k, toSeconds(value)]] : [];
+              });
+              return {
+                metadata: JSON.stringify({
+                  host: new URL(fnUrlValue).host,
+                  rewrite: route.rewrite,
+                  origin: {
+                    ...(oac
+                      ? {
+                          originAccessControlConfig: {
+                            enabled: true,
+                            signingBehavior: "always",
+                            signingProtocol: "sigv4",
+                            originType: "lambda",
+                          },
+                        }
+                      : {}),
+                    connectionAttempts: route.connectionAttempts,
+                    ...(timeouts.length
+                      ? { timeouts: Object.fromEntries(timeouts) }
+                      : {}),
+                  },
+                }),
+              };
+            },
           ),
-        ),
-      });
+          purge: false,
+        },
+        kvOpts,
+      );
+      self.part(
+        "routesUpdate",
+        {
+          store: route.routerKvStoreArn,
+          namespace: route.routerKvNamespace,
+          key: "routes",
+          entry: route.apply((route) =>
+            ["url", routeNamespace, route.hostPattern, route.pathPrefix].join(
+              ",",
+            ),
+          ),
+        },
+        kvOpts,
+      );
       return route.routerUrl;
     }
   }
