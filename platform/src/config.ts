@@ -278,15 +278,15 @@ export interface App {
    * builds and deploys everything that changed, once. A save, an agent's edits
    * or a checkout give one build and one deploy. Set `SST_WATCHER_DEBOUNCE` to
    * wait a different number of milliseconds, like `SST_WATCHER_DEBOUNCE=500`,
-   * or `0` not to wait.
+   * or `0` not to wait, in the shell or in `.env`.
    *
    * Files that change all the time inside the watched paths, like a log, a
    * local database or a bundler's output, would hold back every build and
    * deploy. When the changes go on for ten times the wait, ten seconds by
    * default, `sst dev` builds and deploys what changed anyway, and again as
-   * often while they go on, and names the file or the directory so you can add
-   * it to `ignore`. The watch config is read when `sst dev` starts, so restart it
-   * after changing it.
+   * often while they go on. It also warns, and `.sst/log/sst.log` lists the
+   * files that changed most. Add the ones `sst dev` shouldn't watch to
+   * `ignore`, then restart it: the watch config is read when `sst dev` starts.
    *
    * On macOS, SST watches with FSEvents, which holds no file descriptor per
    * file, however big the project is. On Linux it uses inotify, which takes
@@ -549,8 +549,7 @@ export interface AppWatch {
    * `../external-package/dist`.
    *
    * Ignore files that change all the time, like a log, a local database or a
-   * bundler's output, or `sst dev` builds and deploys again and again while
-   * they change.
+   * bundler's output: while they change, `sst dev` can deploy again and again.
    */
   ignore?: string[];
 }

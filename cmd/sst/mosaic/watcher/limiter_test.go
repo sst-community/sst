@@ -3,7 +3,6 @@ package watcher
 import (
 	"fmt"
 	"path/filepath"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -199,24 +198,29 @@ func TestChangeLimiterForgetsWhatItPublished(t *testing.T) {
 // warnings keeps what the limiter warns about.
 type warnings struct {
 	mu   sync.Mutex
-	list []churn
+	list []warning
 }
 
-func (w *warnings) add(c churn) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	w.list = append(w.list, c)
+type warning struct {
+	over time.Duration
+	most []fileChanges
 }
 
-func (w *warnings) all() []churn {
+func (w *warnings) add(over time.Duration, most []fileChanges) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	return append([]churn(nil), w.list...)
+	w.list = append(w.list, warning{over, most})
+}
+
+func (w *warnings) all() []warning {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]warning(nil), w.list...)
 }
 
 // A file that keeps changing holds the window open. Once it has been open for
-// ten windows, the limiter publishes what changed and names the file that
-// changed most, once.
+// ten windows, the limiter publishes what changed and warns, once, with the
+// files that changed most.
 func TestChangeLimiterWarnsAboutAFileThatKeepsChanging(t *testing.T) {
 	l, p, clock := newTestLimiter(t)
 	w := &warnings{}
@@ -227,7 +231,7 @@ func TestChangeLimiterWarnsAboutAFileThatKeepsChanging(t *testing.T) {
 		clock.advance(testWindow / 2)
 	}
 	require.Len(t, w.all(), 1, "one warning, however long it goes on")
-	assert.Equal(t, churn{path: "dev.db", count: 20, over: 10 * testWindow}, w.all()[0])
+	assert.Equal(t, warning{10 * testWindow, []fileChanges{{"dev.db", 20}, {"handler.ts", 1}}}, w.all()[0])
 	assert.Equal(t, [][]string{{"handler.ts", "dev.db"}}, p.all(), "what changed, after ten windows")
 }
 
@@ -249,118 +253,65 @@ func TestChangeLimiterPublishesEveryTenWindowsWhileChangesGoOn(t *testing.T) {
 	assert.Len(t, w.all(), 1)
 }
 
-// Files that change once each but keep coming, like a bundler's output with
-// new names every build, name no file: the warning names the directory where
-// the most files changed. A file that changed fewer than ten times isn't named
-// either.
-func TestChangeLimiterNamesTheDirectoryOfFilesThatChangeOnce(t *testing.T) {
+// Files that change once each but keep coming, like an agent's edits or a
+// bundler's output with new names every build, are published after ten
+// windows too, and the rest once they stop.
+func TestChangeLimiterPublishesFilesThatChangeOnce(t *testing.T) {
 	l, p, clock := newTestLimiter(t)
 	w := &warnings{}
 	l.warn = w.add
 	for i := range 30 {
-		l.change(fmt.Sprintf("dist/assets/chunk-%02d.js", i))
-		if i < 9 {
-			l.change("src/handler.ts")
-		}
+		l.change(fmt.Sprintf("src/f%02d.ts", i))
 		clock.advance(testWindow / 2)
 	}
 	require.Len(t, w.all(), 1)
-	assert.Equal(t, churn{path: "dist/assets", dir: true, count: 20, over: 10 * testWindow}, w.all()[0])
+	assert.Len(t, w.all()[0].most, 5, "the five that changed most")
 	require.Equal(t, 1, p.count(), "what changed, after ten windows")
-	assert.Len(t, p.all()[0], 21)
+	assert.Len(t, p.all()[0], 20)
 	clock.advance(testWindow)
 	require.Equal(t, 2, p.count(), "and the rest once they stop")
 	assert.Len(t, p.all()[1], 10)
 }
 
-// A file that changed exactly ten times is named.
-func TestChangeLimiterNamesAFileThatChangedTenTimes(t *testing.T) {
-	l, _, clock := newTestLimiter(t)
-	w := &warnings{}
-	l.warn = w.add
-	for i := range 20 {
-		if i < 10 {
-			l.change("dev.db")
-		}
-		l.change(fmt.Sprintf("src/f%02d.ts", i))
-		clock.advance(testWindow / 2)
-	}
-	require.Len(t, w.all(), 1)
-	assert.Equal(t, churn{path: "dev.db", count: 10, over: 10 * testWindow}, w.all()[0])
-}
-
-// The directory named is the one where the most files changed, not where
-// files changed the most times.
-func TestChangeLimiterNamesTheDirectoryWithTheMostFiles(t *testing.T) {
-	l, _, clock := newTestLimiter(t)
-	w := &warnings{}
-	l.warn = w.add
-	// one change every half window for ten windows: 9 to cache/index, 8 to the
-	// 3 files of gen, 3 to x/index
-	steps := []string{
-		"cache/index", "gen/f0.js", "cache/index", "gen/f1.js", "cache/index",
-		"gen/f2.js", "cache/index", "gen/f0.js", "cache/index", "gen/f1.js",
-		"cache/index", "gen/f2.js", "cache/index", "gen/f0.js", "cache/index",
-		"gen/f1.js", "cache/index", "x/index", "x/index", "x/index",
-	}
-	for _, path := range steps {
-		if path != "" {
-			l.change(path)
-		}
-		clock.advance(testWindow / 2)
-	}
-	require.Len(t, w.all(), 1)
-	assert.Equal(t, churn{path: "gen", dir: true, count: 3, over: 10 * testWindow}, w.all()[0])
-}
-
-// A tie goes to the file, or the directory, that got there first.
-func TestChangeLimiterNamesTheFirstOfATie(t *testing.T) {
+// The warning has the five files that changed most, most first, a tie going
+// to the first to change.
+func TestChangeLimiterMostChanged(t *testing.T) {
+	l, _, _ := newTestLimiter(t)
 	for _, c := range []struct {
-		name   string
-		change func(i int) []string
-		want   string
-	}{
-		{"files", func(i int) []string { return []string{"a.db", "b.db"} }, "a.db"},
-		{"directories", func(i int) []string {
-			return []string{fmt.Sprintf("a/f%02d", i), fmt.Sprintf("b/f%02d", i)}
-		}, "a"},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			l, _, clock := newTestLimiter(t)
-			w := &warnings{}
-			l.warn = w.add
-			for i := range 20 {
-				for _, path := range c.change(i) {
-					l.change(path)
-				}
-				clock.advance(testWindow / 2)
-			}
-			require.Len(t, w.all(), 1)
-			assert.Equal(t, c.want, w.all()[0].path)
-		})
+		path  string
+		times int
+	}{{"a", 1}, {"b", 3}, {"c", 2}, {"d", 3}, {"e", 1}, {"f", 5}, {"g", 2}} {
+		for range c.times {
+			l.change(c.path)
+		}
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	assert.Equal(t, []fileChanges{{"f", 5}, {"b", 3}, {"d", 3}, {"c", 2}, {"g", 2}}, l.mostChanged(5))
+	assert.Equal(t, []fileChanges{{"f", 5}, {"b", 3}}, l.mostChanged(2))
 }
 
-// The warning names the file, or the directory, relative to the project, and
-// never the project root itself.
-func TestChurnMessage(t *testing.T) {
+// Among many files that changed as many times, like a checkout's, the
+// warning has the first to change.
+func TestChangeLimiterMostChangedOfATie(t *testing.T) {
+	l, _, _ := newTestLimiter(t)
+	// every other file changes twice
+	for i := range 40 {
+		for range 1 + i%2 {
+			l.change(fmt.Sprintf("f%02d", i))
+		}
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	assert.Equal(t, []fileChanges{{"f01", 2}, {"f03", 2}, {"f05", 2}, {"f07", 2}, {"f09", 2}}, l.mostChanged(5))
+}
+
+// The log lists the files relative to the project, with how many times each
+// changed.
+func TestDescribeChanges(t *testing.T) {
 	root := filepath.FromSlash("/app")
-	for _, c := range []struct {
-		churn churn
-		want  string
-	}{
-		{churn{path: filepath.FromSlash("/app/data/dev.db"), count: 23, over: 10*time.Second + 40*time.Millisecond},
-			"data/dev.db keeps changing (23 times in 10s). To avoid a build and deploy loop, add data/dev.db to watch.ignore and restart sst dev."},
-		{churn{path: filepath.FromSlash("/app/dist/assets"), dir: true, count: 1240, over: 10 * time.Second},
-			"Files in dist/assets keep changing (1240 in 10s). To avoid a build and deploy loop, add dist/assets to watch.ignore and restart sst dev."},
-		{churn{path: root, dir: true, count: 40, over: 10 * time.Second},
-			"Files in the project root keep changing (40 in 10s). To avoid a build and deploy loop, add them to watch.ignore and restart sst dev."},
-		{churn{path: filepath.FromSlash("/app/dev.db"), count: 12, over: 200*time.Millisecond + 300*time.Microsecond},
-			"dev.db keeps changing (12 times in 200ms). To avoid a build and deploy loop, add dev.db to watch.ignore and restart sst dev."},
-	} {
-		want := strings.ReplaceAll(c.want, "/", string(filepath.Separator))
-		assert.Equal(t, want, churnMessage(root, c.churn))
-	}
+	got := describeChanges(root, []fileChanges{{filepath.FromSlash("/app/data/dev.db"), 101}, {filepath.FromSlash("/app/src/a.ts"), 2}})
+	assert.Equal(t, filepath.FromSlash("data/dev.db")+" (101), "+filepath.FromSlash("src/a.ts")+" (2)", got)
 }
 
 // Changes that stop right after a publish of the ten windows leave nothing to
@@ -409,8 +360,7 @@ func TestDebounce(t *testing.T) {
 	}
 }
 
-// Once the changes stop, a file that keeps changing again is warned about
-// again.
+// Once the changes stop, changes that go on again are warned about again.
 func TestChangeLimiterWarnsAgainAfterTheChangesStop(t *testing.T) {
 	l, p, clock := newTestLimiter(t)
 	w := &warnings{}
@@ -427,13 +377,15 @@ func TestChangeLimiterWarnsAgainAfterTheChangesStop(t *testing.T) {
 }
 
 // A value that can't be read gives a warning, which the UI shows when sst dev
-// starts.
+// starts. The value is read then, so one set by .env, which the CLI loads
+// first, counts.
 func TestDebounceWarning(t *testing.T) {
-	saved := debounceErr
-	t.Cleanup(func() { debounceErr = saved })
-	_, debounceErr = debounce("500ms")
+	t.Setenv("SST_WATCHER_DEBOUNCE", "500ms")
 	require.NotNil(t, DebounceWarning())
 	assert.Equal(t, `SST_WATCHER_DEBOUNCE is "500ms", not a number of milliseconds: sst dev waits 1000 ms.`, DebounceWarning().Message)
-	_, debounceErr = debounce("500")
+	t.Setenv("SST_WATCHER_DEBOUNCE", "500")
 	assert.Nil(t, DebounceWarning())
+	window, err := devQuiet()
+	require.NoError(t, err)
+	assert.Equal(t, 500*time.Millisecond, window)
 }

@@ -38,11 +38,6 @@ var SST_SKIP_APPSYNC = isTrue("SST_SKIP_APPSYNC")
 // `sst pulumi dev` never serves it.
 var SST_NO_CONSOLE = isTrue("SST_NO_CONSOLE")
 
-// SST_WATCHER_DEBOUNCE is how long, in milliseconds, nothing in the project
-// has to change before sst dev builds and deploys what changed. It's 1000
-// when unset, and 0 doesn't wait.
-var SST_WATCHER_DEBOUNCE = os.Getenv("SST_WATCHER_DEBOUNCE")
-
 // SST_ALLOW_MISSING_STATE lets a deploy go ahead on a stage whose history
 // says it was deployed but whose state the home can't find. Without it, the
 // deploy is refused, since it would create every resource again.

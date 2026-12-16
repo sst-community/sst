@@ -1,13 +1,17 @@
 package watcher
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -219,6 +223,45 @@ func useQuiet(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { quiet = short })
 }
 
+// logRecords is what the watcher logs, as JSON lines.
+type logRecords struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logRecords) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+// find is the first record logged with msg, or nil.
+func (l *logRecords) find(msg string) map[string]any {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for line := range strings.SplitSeq(l.buf.String(), "\n") {
+		record := map[string]any{}
+		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == msg {
+			return record
+		}
+	}
+	return nil
+}
+
+// captureLog keeps what a watcher the test starts logs, until the test ends.
+// slog.SetDefault sends the log package there too, so that's put back as well.
+func captureLog(t *testing.T) *logRecords {
+	logs := &logRecords{}
+	saved, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logs, nil)))
+	t.Cleanup(func() {
+		slog.SetDefault(saved)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	return logs
+}
+
 // useDevQuiet makes the watcher a test starts wait as long as sst dev does by
 // default, whatever SST_WATCHER_DEBOUNCE the tests run with. A test
 // that counts the publishes of one change needs it: the backend's reports of
@@ -228,11 +271,13 @@ func useDevQuiet(t *testing.T) {
 	useQuiet(t, defaultQuiet)
 }
 
-// A file that keeps changing holds back the publish, and sst dev says which
-// file it is, so it can be left out with watch.ignore.
+// A file that keeps changing holds back the publish until sst dev publishes it
+// anyway. The warning names no file, and the log says which files changed
+// most, relative to the project.
 func TestStartWarnsAboutAFileThatKeepsChanging(t *testing.T) {
 	// a window the writes below come well within, even on a busy runner
 	useQuiet(t, 200*time.Millisecond)
+	logs := captureLog(t)
 	root := t.TempDir()
 	path := filepath.Join(root, "data", "dev.db")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
@@ -270,9 +315,49 @@ func TestStartWarnsAboutAFileThatKeepsChanging(t *testing.T) {
 	}
 	require.NotNil(t, warning, "expected a warning about %s", path)
 	assert.True(t, published, "what changed is published while the file keeps changing")
-	name := filepath.Join("data", "dev.db")
-	assert.Contains(t, warning.Message, name+" keeps changing (")
-	assert.Contains(t, warning.Message, "add "+name+" to watch.ignore and restart sst dev", "watch.ignore is read when sst dev starts")
+	assert.Equal(t, keepChanging, warning.Message)
+	logged := logs.find("files keep changing, publishing them anyway")
+	require.NotNil(t, logged, "the log says which files changed most")
+	files, _ := logged["files"].(string)
+	assert.True(t, strings.HasPrefix(files, filepath.Join("data", "dev.db")+" ("), files)
+
+	cancel()
+	require.NoError(t, <-errCh)
+}
+
+// The watcher reads SST_WATCHER_DEBOUNCE when it starts, so a value in .env,
+// which the CLI loads first, sets the window.
+func TestStartWaitsForSSTWatcherDebounce(t *testing.T) {
+	useQuiet(t, 0)
+	t.Setenv("SST_WATCHER_DEBOUNCE", "2000")
+	root := t.TempDir()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := bus.SubscribeAll()
+	defer bus.Unsubscribe(events)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Start(ctx, WatchConfig{Root: root, Watch: project.Watch{}})
+	}()
+	// a write is published two seconds later, so wait longer than that
+	// before writing again, which would start the window again
+	probe := filepath.Join(root, "watcher-ready.txt")
+	ready := false
+	for deadline := time.Now().Add(20 * time.Second); !ready && time.Now().Before(deadline); {
+		require.NoError(t, os.WriteFile(probe, []byte(time.Now().String()), 0644))
+		ready = waitForFilesChangedEvent(events, probe, 4*time.Second)
+	}
+	require.True(t, ready, "timed out waiting for watcher startup")
+
+	path := filepath.Join(root, "handler.ts")
+	written := time.Now()
+	require.NoError(t, os.WriteFile(path, []byte("export {}"), 0644))
+	require.True(t, waitForFilesChangedEvent(events, path, 10*time.Second))
+	// a busy runner only makes it later, and the default second comes well
+	// before
+	assert.GreaterOrEqual(t, time.Since(written), 1500*time.Millisecond)
 
 	cancel()
 	require.NoError(t, <-errCh)
