@@ -349,6 +349,19 @@ export function ssrSiteSuite(
               ),
             ...expected(),
           },
+          "with the server URL's CORS off": {
+            create: (Site, opts) =>
+              new Site(
+                S,
+                { path: site, buildCommand: "true", server: { cors: false } },
+                opts,
+              ),
+            ...expected(),
+            check: () =>
+              expect(
+                resource(`${S}ServerUseast1Url`).inputs.cors,
+              ).toBeUndefined(),
+          },
           "with a domain that redirects": {
             create: (Site, opts) =>
               new Site(
@@ -776,6 +789,22 @@ export function ssrSiteSuite(
       expect(
         distribution.inputs.defaultCacheBehavior.lambdaFunctionAssociations,
       ).toHaveLength(1);
+    });
+
+    it("lets any origin call the server's URL, unless server.cors is false", async () => {
+      new Site(S, { path: site, buildCommand: "true" });
+      new Site("Other", {
+        path: site,
+        buildCommand: "true",
+        server: { cors: output(false) },
+      });
+      await pulumi.settle();
+      expect(resource(`${S}ServerUseast1Url`).inputs.cors).toEqual({
+        allowHeaders: ["*"],
+        allowMethods: ["*"],
+        allowOrigins: ["*"],
+      });
+      expect(resource("OtherServerUseast1Url").inputs.cors).toBeUndefined();
     });
 
     it("creates what 4.x created", async () => {

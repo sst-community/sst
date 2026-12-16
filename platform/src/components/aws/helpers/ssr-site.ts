@@ -600,6 +600,27 @@ export interface SsrSiteArgs {
      */
     install?: string[];
     /**
+     * Whether the server function's URL adds CORS headers. By default it allows
+     * any origin, header and method, so Lambda adds `Access-Control-Allow-Origin: *`
+     * to a response whenever the request has an `Origin` header, and answers
+     * `OPTIONS` preflight requests itself.
+     *
+     * Set this to `false` when your app sets its own CORS headers. Otherwise a
+     * response can carry two `Access-Control-Allow-Origin` values, yours and `*`,
+     * which browsers reject. Your app then answers preflight requests too.
+     *
+     * @default `true`
+     * @example
+     * ```js
+     * {
+     *   server: {
+     *     cors: false
+     *   }
+     * }
+     * ```
+     */
+    cors?: Input<boolean>;
+    /**
      * Configure additional esbuild loaders for other file extensions. This is useful
      * when your code is importing non-JS files like `.png`, `.css`, etc.
      *
@@ -1409,7 +1430,11 @@ export function createSsrSite<
             ...(serverPlan.layers ?? []),
             ...(layers ?? []),
           ]),
-          url: { authorization },
+          url: {
+            authorization,
+            // true is the function URL's default CORS, "*"
+            cors: output(serverArgs.cors).apply((cors) => cors !== false),
+          },
           dev: false,
           _skipHint: true,
         },

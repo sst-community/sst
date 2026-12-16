@@ -4878,6 +4878,7 @@ interface SsrSiteArgs {
         timeout?: FunctionArgs["timeout"];
         architecture?: FunctionArgs["architecture"];
         install?: string[];
+        cors?: Input_2<boolean>;
         loader?: Record<string, Loader_2>;
         layers?: Input_2<Input_2<string>[]>;
     };
