@@ -24,6 +24,7 @@ import (
 	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/global"
 	"github.com/sst/sst/v3/pkg/id"
+	"github.com/sst/sst/v3/pkg/journal"
 	"github.com/sst/sst/v3/pkg/js"
 	"github.com/sst/sst/v3/pkg/process"
 	"github.com/sst/sst/v3/pkg/project/provider"
@@ -307,6 +308,23 @@ func (p *Project) run(ctx context.Context, input *StackInput) error {
 	}
 
 	env := p.programEnv(os.Environ(), passphrase, workdir.Backend(), secrets, fallback, input.Server)
+	// Pulumi journals its steps instead of rewriting the state file: pkg/journal.
+	var journaled *journal.Server
+	if flag.SST_PULUMI_JOURNALING && input.Command != "diff" {
+		journaled, err = journal.Start(journal.Options{
+			StatePath: workdir.state(),
+			Org:       "organization",
+			Project:   p.app.Name,
+			Stack:     p.app.Stage,
+			Dir:       workdir.Backend(),
+		})
+		if err != nil {
+			return err
+		}
+		defer journaled.Close()
+		workdir.beforePush = journaled.Save
+		env = append(env, journaled.Env()...)
+	}
 	pulumiPath := global.PulumiPath()
 	if flag.SST_PULUMI_PATH != "" {
 		pulumiPath = flag.SST_PULUMI_PATH
@@ -446,7 +464,9 @@ func (p *Project) run(ctx context.Context, input *StackInput) error {
 	// The preview and the update each report an advisory policy
 	advisories := map[string]bool{}
 
-	partial := make(chan int, 1000)
+	// A request for a push, not a queue of them: a push reads the state as it
+	// is when it runs, so one pending covers every request made meanwhile
+	partial := make(chan int, 1)
 	// Not ended by an interrupt: pushes go on while Pulumi winds down
 	partialContext, partialCancel := context.WithCancel(context.WithoutCancel(ctx))
 	defer partialCancel()
@@ -695,7 +715,7 @@ loop:
 		}
 
 		if input.Command != "diff" && (event.ResOutputsEvent != nil || event.CancelEvent != nil || event.SummaryEvent != nil) {
-			partial <- 1
+			requestPartial(partial)
 		}
 
 		for _, field := range getNotNilFields(event) {
@@ -751,13 +771,7 @@ loop:
 			stderr := strings.TrimSpace(string(data))
 			if stderr != "" {
 				if strings.Contains(stderr, "snapshot integrity") {
-					errors = append(errors, Error{
-						Message: "Your app state is corrupted.",
-						Help: []string{
-							"Run `sst state repair` to fix state integrity issues",
-							"Learn more: https://sst-community.github.io/sst/docs/reference/cli/#state-repair",
-						},
-					})
+					errors = append(errors, stateCorrupted())
 				} else {
 					msg := strings.SplitN(stderr, "\n", 2)[0]
 					msg = strings.TrimPrefix(msg, "error: ")
@@ -769,6 +783,34 @@ loop:
 		}
 	}
 
+	// Pulumi checks the state's integrity again when it completes the update,
+	// after the summary: a state that fails it fails Pulumi with no error in
+	// the events
+	if cmd.ProcessState.ExitCode() > 0 {
+		if data, err := os.ReadFile(pulumiStderr.Name()); err == nil {
+			errors = withCorruptedState(errors, string(data))
+		}
+	}
+
+	if journaled != nil {
+		journaled.Close()
+		// The state file lags behind what Pulumi did: it is not the update's
+		// result, and pushing it would leave resources out of the state.
+		if err := journaled.Err(); err != nil {
+			err = fmt.Errorf("the journaling backend could not save the state: %w", err)
+			// The journal runs on every command but diff, so the partial pushes
+			// are running: stopped, as below. The update is recorded as failed,
+			// as `sst unlock` records one.
+			partialCancel()
+			<-partialDone
+			update.TimeCompleted = time.Now().Format(time.RFC3339)
+			update.Errors = append(update.Errors, provider.SummaryError{Message: err.Error()})
+			if err := provider.PutUpdate(p.home, p.app.Name, p.app.Stage, update); err != nil {
+				log.Error("recording the update", "err", err)
+			}
+			return err
+		}
+	}
 	log.Info("parsing state")
 	complete, err := getCompletedEvent(context.Background(), passphrase, workdir, p.speaks())
 	if err != nil {
@@ -937,4 +979,39 @@ func pushPartials(interrupted <-chan struct{}, stopped <-chan struct{}, requests
 		}
 		push()
 	}
+}
+
+// requestPartial asks for a push of the state. It never waits on a push, so
+// the events reach the UI as Pulumi writes them rather than one push at a time.
+func requestPartial(requests chan<- int) {
+	select {
+	case requests <- 1:
+	default:
+	}
+}
+
+// The error of a run whose state Pulumi found corrupted
+func stateCorrupted() Error {
+	return Error{
+		Message: "Your app state is corrupted.",
+		Help: []string{
+			"Run `sst state repair` to fix state integrity issues",
+			"Learn more: https://sst-community.github.io/sst/docs/reference/cli/#state-repair",
+		},
+	}
+}
+
+// The errors of a run whose Pulumi failed, with the corrupted state its stderr
+// reports, once
+func withCorruptedState(errors []Error, stderr string) []Error {
+	if !strings.Contains(stderr, "snapshot integrity") {
+		return errors
+	}
+	corrupted := stateCorrupted()
+	for _, e := range errors {
+		if e.Message == corrupted.Message {
+			return errors
+		}
+	}
+	return append(errors, corrupted)
 }

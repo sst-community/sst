@@ -233,20 +233,25 @@ function keepsSecrets(result: Run["result"], built: boolean) {
 }
 
 // Orders the 4.x components remove resources in that nothing in AWS needs
-// Since v4.23.1, a router's cache policy keys on `Authorization`, and its
-// distribution has the tag that says so (#306): 4.28.0 updates both in
-// place. A recording with the router in it is checked to change in these
-// two fields, and the rest of what changed is compared without them.
-const SINCE_306 = [
+// What SST 4 has updated in place since v4.23.1, in a router: its cache
+// policy keys on `Authorization`, and its distribution has the tag that says
+// so (#306, 4.28.0), and its CloudFront function matches a site's S3 folder
+// at a segment boundary (#400, 4.28.2). A recording with the router in it is
+// checked to change in these fields, and the rest of what changed is
+// compared without them.
+const SINCE_RECORDING = [
   ["RouterServerCachePolicy", ["parametersInCacheKeyAndForwardedToOrigin"]],
   ["RouterCdnDistribution", ["tags"]],
+  ["RouterCloudfrontFunctionRequest", ["code"]],
 ] as const;
-function without306<T extends { name: string; fields: string[] }>(
+function withoutSinceRecording<T extends { name: string; fields: string[] }>(
   changed: T[],
 ) {
-  for (const [name, fields] of SINCE_306)
+  for (const [name, fields] of SINCE_RECORDING)
     expect(changed.find((c) => c.name === name)?.fields).toEqual(fields);
-  return changed.filter((c) => !SINCE_306.some(([name]) => name === c.name));
+  return changed.filter(
+    (c) => !SINCE_RECORDING.some(([name]) => name === c.name),
+  );
 }
 
 function needless(order: string) {
@@ -324,7 +329,7 @@ describe("the lab's router, as v4.23.1 deployed it", () => {
     const { deployed } = run;
     expect(deployed.unclaimed).toEqual([]);
     expect(deployed.created).toEqual([]);
-    expect(without306(deployed.changed)).toEqual([]);
+    expect(withoutSinceRecording(deployed.changed)).toEqual([]);
     expect(deployed.unordered).toEqual([]);
     expect(deployed.revealed).toEqual([]);
   });
@@ -444,7 +449,7 @@ describe("the lab's Next.js site, as v4.23.1 deployed it", () => {
     expect(deployed.unclaimed).toEqual([]);
     expect(deployed.created).toEqual([]);
     // A 4.x site changes on every deploy: it's built again, with new hashes
-    expect(fields(without306(deployed.changed))).toEqual([
+    expect(fields(withoutSinceRecording(deployed.changed))).toEqual([
       // The command that built it runs again, here the test's
       ["NextBuilder", ["create", "environment", "triggers", "update"]],
       // Since v4.23.1, a subscriber's function is named without "Function"
@@ -562,7 +567,7 @@ describe("the lab's Astro site, as v4.23.1 deployed it", () => {
     expect(deployed.unclaimed).toEqual([]);
     expect(deployed.created).toEqual([]);
     // A 4.x site changes on every deploy: it's built again, with new hashes
-    expect(fields(without306(deployed.changed))).toEqual([
+    expect(fields(withoutSinceRecording(deployed.changed))).toEqual([
       // The command that built it runs again, here the test's
       ["AstroBuilder", ["create", "environment", "triggers", "update"]],
       // The test's files aren't what was built, only where it was, so what
@@ -660,7 +665,7 @@ describe("the lab's SvelteKit app, as v4.23.1 deployed it", () => {
     expect(deployed.unclaimed).toEqual([]);
     expect(deployed.created).toEqual([]);
     // A 4.x site changes on every deploy: it's built again, with new hashes
-    expect(fields(without306(deployed.changed))).toEqual([
+    expect(fields(withoutSinceRecording(deployed.changed))).toEqual([
       // The command that built it runs again, here the test's
       ["SvelteBuilder", ["create", "environment", "triggers", "update"]],
       // The test's files aren't what was built, only where it was
@@ -736,8 +741,11 @@ describe("the lab's static sites, as v4.23.1 deployed them", () => {
     expect(deployed.unclaimed).toEqual([]);
     expect(deployed.created).toEqual([]);
     // The test's files aren't the lab's, only where they were, so what
-    // they're invalidated with changes too
-    expect(fields(without306(deployed.changed))).toEqual([
+    // they're invalidated with changes too. The site on a distribution of
+    // its own updates its CloudFront function in place, as the router does
+    // (#400).
+    expect(fields(withoutSinceRecording(deployed.changed))).toEqual([
+      ["StandaloneCloudfrontFunctionRequest", ["code"]],
       ["StandaloneAssetFiles.sst.aws.BucketFiles", ["files"]],
       ["StandaloneInvalidation.sst.aws.DistributionInvalidation", ["version"]],
       ["StaticAssetFiles.sst.aws.BucketFiles", ["files"]],

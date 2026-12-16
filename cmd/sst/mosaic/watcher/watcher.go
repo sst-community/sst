@@ -48,6 +48,10 @@ type changeLimiter struct {
 	closed  bool
 	// when files was last swept of the files it can forget
 	swept time.Time
+	// now and afterFunc are time.Now and time.AfterFunc, which a test replaces
+	// with a clock of its own
+	now       func() time.Time
+	afterFunc func(time.Duration, func())
 }
 
 type fileChange struct {
@@ -63,7 +67,13 @@ type fileStamp struct {
 }
 
 func newChangeLimiter(window time.Duration, publish func(path string)) *changeLimiter {
-	return &changeLimiter{window: window, files: map[string]fileChange{}, publish: publish}
+	return &changeLimiter{
+		window:    window,
+		files:     map[string]fileChange{},
+		publish:   publish,
+		now:       time.Now,
+		afterFunc: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
+	}
 }
 
 func stampOf(path string) fileStamp {
@@ -81,7 +91,7 @@ func (l *changeLimiter) change(path string, discovered bool) {
 		return
 	}
 
-	now := time.Now()
+	now := l.now()
 	if now.Sub(l.swept) > l.window {
 		l.swept = now
 		for p, f := range l.files {
@@ -101,7 +111,7 @@ func (l *changeLimiter) change(path string, discovered bool) {
 	}
 	last.pending = true
 	l.files[path] = last
-	time.AfterFunc(last.timestamp.Add(l.window).Sub(now), func() { l.flush(path) })
+	l.afterFunc(last.timestamp.Add(l.window).Sub(now), func() { l.flush(path) })
 }
 
 func (l *changeLimiter) flush(path string) {
@@ -118,7 +128,7 @@ func (l *changeLimiter) flush(path string) {
 		l.files[path] = last
 		return
 	}
-	l.files[path] = fileChange{timestamp: time.Now(), stamp: stamp}
+	l.files[path] = fileChange{timestamp: l.now(), stamp: stamp}
 	l.publish(path)
 }
 

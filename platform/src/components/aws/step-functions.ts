@@ -499,7 +499,9 @@ export class StepFunctions extends component("sst:aws:StepFunctions", parts) {
                 {
                   actions: [
                     "states:StartExecution",
+                    "states:StopExecution",
                     "states:DescribeExecution",
+                    "states:RedriveExecution",
                   ],
                   resources: ["*"],
                 },

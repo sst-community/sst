@@ -12,7 +12,7 @@
 		"@opentelemetry/instrumentation-undici": "0.36.1",
 		"@opentelemetry/context-async-hooks": "3.1.2",
 		"@opentelemetry/sdk-trace": "3.1.2",
-		"@sveltejs/kit": "3.5.0",
+		"@sveltejs/kit": "3.5.2",
 		"@sveltejs/vite-plugin-svelte": "7.3.1",
 		"svelte": "5.57.1",
 		"typescript": "6.0.3",

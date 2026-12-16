@@ -1,9 +1,11 @@
 import { getPartitionOutput, apigateway, iam } from "@pulumi/aws";
 import {
   ComponentResourceOptions,
+  Output,
   ProviderResource,
   jsonStringify,
   interpolate,
+  output,
 } from "@pulumi/pulumi";
 import { knownValue } from "../../args";
 import { perRun } from "../../../util/lazy";
@@ -30,17 +32,39 @@ function useAccountRead(namePrefix: string, opts: ComponentResourceOptions) {
   return account;
 }
 
-// Made once in each run of the program, like the account's read
-const cloudWatchRoles = perRun(() => ({
-  role: undefined as iam.Role | undefined,
+// IAM role names are account-wide, so every app, stage and region in an
+// account uses this one role. The API Gateway setting that points at it can
+// be cleared by other stacks in a shared account; when that happens, the
+// next deploy finds the role by name and points the setting at it again,
+// instead of creating another role each time.
+const CLOUDWATCH_ROLE_NAME = "sst-APIGatewayPushToCloudWatchLogsRole";
+
+// Looked up, and made when it isn't there, once in each run of the program,
+// like the account's read
+const cloudWatchRoleArns = perRun(() => ({
+  arn: undefined as Output<string> | undefined,
 }));
 
-function useCloudWatchRole(opts: ComponentResourceOptions) {
+function useCloudWatchRoleArn(opts: ComponentResourceOptions) {
+  const made = cloudWatchRoleArns();
+  made.arn ??= output(
+    iam
+      .getRole({ name: CLOUDWATCH_ROLE_NAME }, { provider: opts.provider })
+      .then(
+        (role) => role.arn,
+        // Not found (or not readable): create it.
+        () => undefined,
+      ),
+  ).apply((arn) => (arn ? output(arn) : createCloudWatchRole(opts).arn));
+  return made.arn;
+}
+
+function createCloudWatchRole(opts: ComponentResourceOptions) {
   const partition = getPartitionOutput(undefined, opts).partition;
-  const made = cloudWatchRoles();
-  made.role ??= new iam.Role(
+  return new iam.Role(
     `APIGatewayPushToCloudWatchLogsRole`,
     {
+      name: CLOUDWATCH_ROLE_NAME,
       assumeRolePolicy: jsonStringify({
         Version: "2012-10-17",
         Statement: [
@@ -59,7 +83,6 @@ function useCloudWatchRole(opts: ComponentResourceOptions) {
     },
     { retainOnDelete: true, provider: opts.provider },
   );
-  return made.role;
 }
 
 /**
@@ -99,7 +122,7 @@ export function apiGatewayAccount(
         ? account
         : new apigateway.Account(
             `${namePrefix}APIGatewayAccountSetup`,
-            { cloudwatchRoleArn: useCloudWatchRole(opts).arn },
+            { cloudwatchRoleArn: useCloudWatchRoleArn(opts) },
             { retainOnDelete: true, provider: opts.provider },
           ),
   );
@@ -119,7 +142,7 @@ export function setupApiGatewayAccount(
     return new apigateway.Account(
       `${namePrefix}APIGatewayAccountSetup`,
       {
-        cloudwatchRoleArn: useCloudWatchRole(opts).arn,
+        cloudwatchRoleArn: useCloudWatchRoleArn(opts),
       },
       { retainOnDelete: true, provider: opts.provider },
     );

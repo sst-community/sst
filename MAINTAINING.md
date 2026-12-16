@@ -215,6 +215,8 @@ The tests run without a real provider, so deploy an app with a site, a database,
 
 **A build replaces the installed Pulumi.** Every command, `sst version` included, checks the Pulumi binary in the `sst/bin` folder of your user config directory and downloads its own version when that differs. So a test build swaps the binary your installed CLI uses, and so does the docs build, which runs `go run ../cmd/sst`. Run the test build with `HOME` set to an empty folder and it installs Pulumi, Bun and the provider plugins there instead. It then can't read `~/.aws`, so give it credentials as environment variables. To put the binary back, run your installed CLI once.
 
+**Run the journaling backend's tests with the new Pulumi CLI installed.** The end-to-end tests in `pkg/journal` run the Pulumi binary in the `sst/bin` folder against the backend, and skip unless it's the version the Go modules pin. CI has no Pulumi CLI, so it skips them: run them on your machine, after any command of the new build has installed its Pulumi. They also need the `random` provider that `randomPlugin` in `pkg/journal/journal_test.go` names, in the `sst/plugins` folder: `PULUMI_HOME=<your user config directory>/sst <your user config directory>/sst/bin/pulumi plugin install resource random <its version>`. Then run `go test -count=1 -v ./pkg/journal/` and check that no test was skipped.
+
 ## The docs site
 
 `www/` is published to GitHub Pages at https://sst-community.github.io/sst/ by `.github/workflows/docs.yml`. It runs on a push to `main` or `v5` that touches `www/`, `platform/src/`, `cmd/sst/` or `examples/`, and after each release.

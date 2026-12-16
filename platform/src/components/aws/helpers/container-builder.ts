@@ -1,5 +1,6 @@
 import { output, ComponentResourceOptions } from "@pulumi/pulumi";
 import { Semaphore } from "../../../util/semaphore";
+import { warnIfDockerIsDown } from "../../../util/docker";
 import { Image, ImageArgs } from "@pulumi/docker-build";
 
 const limiter = new Semaphore(
@@ -11,6 +12,7 @@ export function imageBuilder(
   args: ImageArgs,
   opts?: ComponentResourceOptions,
 ) {
+  warnIfDockerIsDown();
   // Wait for all arg values to be resolved before acquiring the semaphore.
   return output(args).apply(async (args) => {
     await limiter.acquire(name);

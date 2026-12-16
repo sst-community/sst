@@ -146,8 +146,11 @@ function v2(
  *   Node polyfills
  * @param {string} [options.fetchFile] a custom fetch handler in the fixture's
  *   src/, built as a third variant
+ * @param {boolean} [options.splitImageService] the fixture takes IMAGE_SERVICE=split
+ *   to set separate build and runtime image services (Astro 7.4 and later),
+ *   built as another variant
  */
-export function defineSuite({ name, fixtureDir, importName, polyfills, fetchFile }) {
+export function defineSuite({ name, fixtureDir, importName, polyfills, fetchFile, splitImageService }) {
   const fixture = path.join(root, "test", fixtureDir);
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "astro-sst-"));
   const handlers = {};
@@ -192,6 +195,12 @@ export function defineSuite({ name, fixtureDir, importName, polyfills, fetchFile
         variants.push({
           key: "fetch",
           env: { OUT_DIR: "dist-fetch", RESPONSE_MODE: "buffer", FETCH_FILE: fetchFile },
+        });
+      }
+      if (splitImageService) {
+        variants.push({
+          key: "split-image-service",
+          env: { OUT_DIR: "dist-split-image", RESPONSE_MODE: "buffer", IMAGE_SERVICE: "split" },
         });
       }
       for (const { key, env } of variants) {
@@ -613,6 +622,20 @@ export function defineSuite({ name, fixtureDir, importName, polyfills, fetchFile
         const missing = await handlers.fetch(v2("/nope"));
         assert.equal(missing.statusCode, 404);
         assert.match(missing.body, /Custom not found/);
+      });
+    });
+
+    describe("separate build and runtime image services (Astro 7.4 and later)", () => {
+      const skip = !splitImageService && "this fixture's Astro has no separate image services";
+
+      it("builds the app and bundles its handler", { skip }, () => {
+        assert.equal(typeof handlers["split-image-service"], "function");
+      });
+
+      it("serves a page from that build", { skip }, async () => {
+        const r = await handlers["split-image-service"](v2("/ssr", { query: "name=Ada" }));
+        assert.equal(r.statusCode, 200);
+        assert.match(r.body, /Hello Ada/);
       });
     });
   });

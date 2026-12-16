@@ -176,6 +176,10 @@ func (r *Runtime) ValidateHandler(input *runtime.BuildInput) error {
 	return nil
 }
 
+func (r *Runtime) Install(ctx context.Context, input *runtime.BuildInput) (string, error) {
+	return "", nil
+}
+
 func (r *Runtime) ShouldRebuild(functionID string, file string) bool {
 	r.sourcesMut.Lock()
 	sources, ok := r.sources[functionID]

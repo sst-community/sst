@@ -33,6 +33,9 @@ func (m *mockRuntime) ShouldRebuild(functionID string, path string) bool {
 func (m *mockRuntime) ValidateHandler(input *runtime.BuildInput) error {
 	return nil
 }
+func (m *mockRuntime) Install(ctx context.Context, input *runtime.BuildInput) (string, error) {
+	return "", nil
+}
 
 // outputRuntime returns a build output, like a real runtime does
 type outputRuntime struct{ mockRuntime }
@@ -127,6 +130,68 @@ func TestCollectionBuildBundleChecksAsItsBuilder(t *testing.T) {
 	commands.Dev.Command = "node index.mjs"
 	_, err = collection.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Own", Bundle: "./dist", Handler: "index.handler", Runtime: "nodejs24.x", Commands: commands})
 	assert.NoError(t, err)
+}
+
+// recordingRuntime records whether Install ran, so a test can assert the prebuilt-bundle
+// path installs a runtime's extra packages (nodejs.install) where Build would have.
+type recordingRuntime struct {
+	outputRuntime
+	installed bool
+	// the folder Install says to package, "" for the bundle itself
+	copy string
+}
+
+func (m *recordingRuntime) Install(ctx context.Context, input *runtime.BuildInput) (string, error) {
+	m.installed = true
+	return m.copy, nil
+}
+
+func TestCollectionBuildBundleInstalls(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "sst.config.ts")
+	newRecorder := func() *recordingRuntime {
+		return &recordingRuntime{
+			outputRuntime: outputRuntime{
+				mockRuntime: mockRuntime{matchFn: func(r string) bool { return r == "nodejs24.x" }},
+			},
+		}
+	}
+
+	t.Run("prebuilt bundle installs", func(t *testing.T) {
+		rr := newRecorder()
+		c := runtime.NewCollection(cfgPath, rr)
+
+		_, err := c.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Api", Bundle: "./dist", Handler: "index.handler", Runtime: "nodejs24.x"})
+		require.NoError(t, err)
+		assert.True(t, rr.installed, "Install should run for a prebuilt bundle")
+	})
+
+	t.Run("prebuilt bundle is packaged from the copy Install made", func(t *testing.T) {
+		rr := newRecorder()
+		rr.copy = filepath.Join(t.TempDir(), "Api-src")
+		c := runtime.NewCollection(cfgPath, rr)
+
+		out, err := c.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Api", Bundle: "./dist", Handler: "index.handler", Runtime: "nodejs24.x"})
+		require.NoError(t, err)
+		assert.Equal(t, rr.copy, out.Out)
+	})
+
+	t.Run("prebuilt bundle with nothing to install is packaged as it is", func(t *testing.T) {
+		rr := newRecorder()
+		c := runtime.NewCollection(cfgPath, rr)
+
+		out, err := c.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Api", Bundle: "./dist", Handler: "index.handler", Runtime: "nodejs24.x"})
+		require.NoError(t, err)
+		assert.Equal(t, filepath.Join(filepath.Dir(cfgPath), "dist"), out.Out)
+	})
+
+	t.Run("source build does not install separately", func(t *testing.T) {
+		rr := newRecorder()
+		c := runtime.NewCollection(cfgPath, rr)
+
+		_, err := c.Build(context.Background(), &runtime.BuildInput{CfgPath: cfgPath, FunctionID: "Api", Handler: "index.handler", Runtime: "nodejs24.x"})
+		require.NoError(t, err)
+		assert.False(t, rr.installed, "Install should not run for a source build; Build handles it")
+	})
 }
 
 func TestCollectionRuntime(t *testing.T) {
@@ -316,4 +381,45 @@ func TestCollectionBuildDevRelinksCopyFiles(t *testing.T) {
 	target, err = os.Readlink(link)
 	require.NoError(t, err)
 	assert.Equal(t, second, target)
+}
+
+// envRuntime keeps the environment it's asked to run a worker with
+type envRuntime struct {
+	mockRuntime
+	env []string
+}
+
+func (m *envRuntime) Run(ctx context.Context, input *runtime.RunInput) (runtime.Worker, error) {
+	m.env = input.Env
+	return nil, nil
+}
+
+// The stub sends no PATH and Lambda sets no HOME, so a worker gets this
+// machine's. A HOME set in the function's environment reaches the worker and
+// stays.
+func TestCollectionRunGivesTheLocalPath(t *testing.T) {
+	t.Setenv("PATH", "/local/bin:/usr/bin")
+	t.Setenv("HOME", "/local/home")
+
+	t.Run("the function's environment has none", func(t *testing.T) {
+		r := &envRuntime{mockRuntime: mockRuntime{matchFn: func(string) bool { return true }}}
+		c := runtime.NewCollection("cfg", r)
+		_, err := c.Run(context.Background(), &runtime.RunInput{Runtime: "nodejs22.x", FunctionID: "Fn", Env: []string{"AWS_REGION=us-east-1"}})
+		require.NoError(t, err)
+		assert.Contains(t, r.env, "PATH=/local/bin:/usr/bin")
+		assert.Contains(t, r.env, "HOME=/local/home")
+		assert.Contains(t, r.env, "AWS_REGION=us-east-1")
+		assert.Contains(t, r.env, "SST_DEV=true")
+	})
+
+	t.Run("the environment it's given sets them", func(t *testing.T) {
+		r := &envRuntime{mockRuntime: mockRuntime{matchFn: func(string) bool { return true }}}
+		c := runtime.NewCollection("cfg", r)
+		_, err := c.Run(context.Background(), &runtime.RunInput{Runtime: "python3.12", FunctionID: "Fn", Env: []string{"PATH=/opt/tools", "HOME=/tmp"}})
+		require.NoError(t, err)
+		assert.Contains(t, r.env, "PATH=/opt/tools")
+		assert.Contains(t, r.env, "HOME=/tmp")
+		assert.NotContains(t, r.env, "PATH=/local/bin:/usr/bin")
+		assert.NotContains(t, r.env, "HOME=/local/home")
+	})
 }

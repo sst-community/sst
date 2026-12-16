@@ -204,12 +204,7 @@ func (c *Commands) Run(ctx context.Context, input *RunInput) (Worker, error) {
 	if !ok {
 		return nil, fmt.Errorf("%v hasn't been built", input.FunctionID)
 	}
-	env := slices.Clone(input.Env)
-	for _, name := range []string{"PATH", "HOME"} {
-		if value, ok := os.LookupEnv(name); ok && !slices.ContainsFunc(env, func(e string) bool { return strings.HasPrefix(e, name+"=") }) {
-			env = append(env, name+"="+value)
-		}
-	}
+	env := withLocal(slices.Clone(input.Env), "PATH", "HOME")
 	env = append(env,
 		"AWS_LAMBDA_RUNTIME_API="+input.Server,
 		"_HANDLER="+input.Build.Handler,
@@ -260,6 +255,10 @@ func expand(word string, env []string) string {
 // ValidateHandler checks nothing: the package's own build command is what
 // says what a handler is, so only it can reject one
 func (c *Commands) ValidateHandler(input *BuildInput) error { return nil }
+
+// Install installs nothing: the package's own build command installs what the
+// function needs
+func (c *Commands) Install(ctx context.Context, input *BuildInput) (string, error) { return "", nil }
 
 // ShouldRebuild is whether the file is one the function's settings watch, and
 // not in its output.

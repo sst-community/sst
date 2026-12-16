@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	goruntime "runtime"
 	"strconv"
 	"strings"
@@ -218,11 +219,36 @@ func ensureDockerfile(input *runtime.BuildInput, projectInfo *projectInfo) error
 	}
 
 	defaultDockerfile := filepath.Join(input.Platform(), "dist", "dockerfiles", "python.Dockerfile")
-	if _, err := os.Stat(defaultDockerfile); err != nil {
+	content, err := os.ReadFile(defaultDockerfile)
+	if err != nil {
 		return fmt.Errorf("default Python Dockerfile not found at %s: %w", defaultDockerfile, err)
 	}
+	// 0666, as copyFile creates the other Dockerfiles: COPY . copies this one
+	// into the image too, so its mode is part of the image
+	return os.WriteFile(outputDockerfile, withPythonVersion(content, input.Runtime), 0666)
+}
 
-	return copyFile(defaultDockerfile, outputDockerfile)
+// The line of the default Dockerfile that sets the Python of its base image,
+// and the version a Python runtime names, as 3.13 in python3.13.
+var (
+	pythonVersionArg     = regexp.MustCompile(`(?m)^ARG PYTHON_VERSION=.*$`)
+	pythonRuntimeVersion = regexp.MustCompile(`^python(3\.[0-9]+)$`)
+)
+
+// withPythonVersion sets the default Dockerfile's base image to the Python of
+// the function's runtime, as `python3.13` builds on `lambda/python:3.13`. It
+// used to build on 3.11 for every runtime, so a runtime before 3.12, or one
+// that isn't Python, keeps 3.11, and a function that ran on 3.11 still does. A
+// custom Dockerfile is never changed.
+func withPythonVersion(dockerfile []byte, runtime string) []byte {
+	match := pythonRuntimeVersion.FindStringSubmatch(runtime)
+	if match == nil {
+		return dockerfile
+	}
+	if minor, _ := strconv.Atoi(strings.TrimPrefix(match[1], "3.")); minor < 12 {
+		return dockerfile
+	}
+	return pythonVersionArg.ReplaceAll(dockerfile, []byte("ARG PYTHON_VERSION="+match[1]))
 }
 
 // adjustHandlerPath adjusts the handler path for the artifact structure.
@@ -752,6 +778,16 @@ func copyWorkspacePackagesForContainer(input *runtime.BuildInput, projectInfo *p
 
 		// Copy to artifact at the in-context relative path
 		destPath := filepath.Join(input.Out(), contextPath)
+		if isUnpackedSrcModule(destPath, fullPath) {
+			// The member's directory has its package's name and a src layout,
+			// so its unpacked module already sits at the member's path. Copy
+			// the member's project files next to it, or uv finds a
+			// pyproject.toml without the src/ directory it describes.
+			if err := copyDir(fullPath, destPath, skipBuildArtifacts); err != nil {
+				return fmt.Errorf("failed to copy workspace package %s: %w", pkgPath, err)
+			}
+			continue
+		}
 		if _, err := os.Stat(destPath); err == nil {
 			// Already exists — just ensure pyproject.toml is present for uv pip install
 			srcPyproject := filepath.Join(fullPath, "pyproject.toml")
@@ -799,7 +835,8 @@ func copyWorkspacePackagesForContainer(input *runtime.BuildInput, projectInfo *p
 // dirHoldsOtherFiles reports whether path already exists in the build context
 // with something other than the member at memberDir: no pyproject.toml or
 // setup.py (the test uv applies when it installs a path), or a pyproject.toml
-// for a different project than the member's.
+// for a different project than the member's. The member's own unpacked module
+// (see isUnpackedSrcModule) is not other files.
 func dirHoldsOtherFiles(path, memberDir string) bool {
 	if _, err := os.Stat(path); err != nil {
 		return false
@@ -816,7 +853,46 @@ func dirHoldsOtherFiles(path, memberDir string) bool {
 	if _, err := os.Stat(filepath.Join(path, "setup.py")); err == nil {
 		return false
 	}
-	return true
+	return !isUnpackedSrcModule(path, memberDir)
+}
+
+// isUnpackedSrcModule reports whether path holds only the module that
+// buildPackage unpacked from the sdist of the member at memberDir. With a src
+// layout it moves src/<name> of the sdist to <name>, so this happens when the
+// member's directory has its package's name: path has no pyproject.toml or
+// setup.py, and every file in it is also in the member's src/<name>.
+func isUnpackedSrcModule(path, memberDir string) bool {
+	for _, project := range []string{"pyproject.toml", "setup.py"} {
+		if _, err := os.Stat(filepath.Join(path, project)); err == nil {
+			return false
+		}
+	}
+	module := filepath.Join(memberDir, "src", filepath.Base(path))
+	if info, err := os.Stat(module); err != nil || !info.IsDir() {
+		return false
+	}
+	files := 0
+	err := filepath.Walk(path, func(p string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if info.IsDir() {
+			if info.Name() == "__pycache__" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(path, p)
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(filepath.Join(module, rel)); err != nil {
+			return err
+		}
+		files++
+		return nil
+	})
+	return err == nil && files > 0
 }
 
 // normalizeProjectName compares Python project names the way packaging does:

@@ -8,6 +8,24 @@ const [astroMajorVersion, astroMinorVersion] = ASTRO_PACKAGE.version
   .split(".")
   .map((part) => parseInt(part));
 
+/**
+ * The entrypoint of the image service that runs in the function. `image.service`
+ * is either one service, `{ entrypoint }`, or, from Astro 7.4, a service for
+ * prerendered pages and another for on-demand pages, `{ build, runtime }`. Only
+ * the on-demand one runs here.
+ */
+function runtimeImageServiceEntrypoint(service: unknown): string | undefined {
+  const target =
+    service && typeof service === "object" && "runtime" in service
+      ? service.runtime
+      : service;
+  const entrypoint =
+    target && typeof target === "object" && "entrypoint" in target
+      ? target.entrypoint
+      : undefined;
+  return typeof entrypoint === "string" ? entrypoint : undefined;
+}
+
 export default function createIntegration(
   entrypointParameters: Partial<IntegrationConfig> = {}
 ): AstroIntegration {
@@ -37,7 +55,7 @@ export default function createIntegration(
       "astro:config:setup": ({ config, updateConfig }) => {
         if (
           config.output !== "static" &&
-          config.image.service.entrypoint.endsWith("sharp") &&
+          runtimeImageServiceEntrypoint(config.image.service)?.endsWith("sharp") &&
           config.image.remotePatterns.length === 0 &&
           config.image.domains.length === 0 &&
           typeof config.site === "string"
