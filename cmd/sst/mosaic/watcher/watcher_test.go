@@ -219,12 +219,13 @@ func useQuiet(t *testing.T, d time.Duration) {
 	t.Cleanup(func() { quiet = short })
 }
 
-// useDevQuiet makes the watcher a test starts wait as long as in sst dev. A test
+// useDevQuiet makes the watcher a test starts wait as long as sst dev does by
+// default, whatever SST_WATCHER_DEBOUNCE the tests run with. A test
 // that counts the publishes of one change needs it: the backend's reports of
 // that change can come further apart than the tests' short window. On CI,
 // kqueue reported a file in a new directory twice, more than 50 ms apart.
 func useDevQuiet(t *testing.T) {
-	useQuiet(t, devQuiet)
+	useQuiet(t, defaultQuiet)
 }
 
 // A file that keeps changing holds back the publish, and sst dev says which
@@ -248,15 +249,19 @@ func TestStartWarnsAboutAFileThatKeepsChanging(t *testing.T) {
 	waitForWatcherReady(t, filepath.Join(root, "watcher-ready.txt"), events)
 
 	var warning *WarningEvent
+	published := false
 	deadline := time.Now().Add(10*quiet + 3*time.Second)
-	for warning == nil && time.Now().Before(deadline) {
+	for (warning == nil || !published) && time.Now().Before(deadline) {
 		require.NoError(t, os.WriteFile(path, []byte(time.Now().String()), 0644))
 		time.Sleep(20 * time.Millisecond)
 		for drained := false; !drained; {
 			select {
 			case evt := <-events:
-				if w, ok := evt.(*WarningEvent); ok {
-					warning = w
+				switch evt := evt.(type) {
+				case *WarningEvent:
+					warning = evt
+				case *FilesChangedEvent:
+					published = published || slices.Contains(evt.Paths, path)
 				}
 			default:
 				drained = true
@@ -264,8 +269,10 @@ func TestStartWarnsAboutAFileThatKeepsChanging(t *testing.T) {
 		}
 	}
 	require.NotNil(t, warning, "expected a warning about %s", path)
-	assert.Contains(t, warning.Message, filepath.Join("data", "dev.db")+" changed ")
-	assert.Contains(t, warning.Message, "watch.ignore")
+	assert.True(t, published, "what changed is published while the file keeps changing")
+	name := filepath.Join("data", "dev.db")
+	assert.Contains(t, warning.Message, name+" keeps changing (")
+	assert.Contains(t, warning.Message, "add "+name+" to watch.ignore and restart sst dev", "watch.ignore is read when sst dev starts")
 
 	cancel()
 	require.NoError(t, <-errCh)

@@ -105,6 +105,9 @@ func CmdUI(c *cli.Cli) error {
 	u = ui.New(c.Context, opts...)
 	slog.Info("initialized ui")
 	if filter == "sst" || filter == "" {
+		if warning := watcher.DebounceWarning(); warning != nil {
+			u.Event(warning)
+		}
 		err = dev.Deploy(c.Context, url)
 	}
 	if err != nil {

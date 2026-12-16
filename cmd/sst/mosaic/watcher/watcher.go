@@ -5,15 +5,18 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math"
 	"os"
 	pathpkg "path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 	"github.com/sst/sst/v3/pkg/bus"
+	"github.com/sst/sst/v3/pkg/flag"
 	"github.com/sst/sst/v3/pkg/project"
 )
 
@@ -25,8 +28,8 @@ type FilesChangedEvent struct {
 }
 
 // WarningEvent is something about the watched files that the person running
-// sst dev should know: a file that keeps changing holds back every build and
-// deploy.
+// sst dev should know: files that keep changing, which build and deploy again
+// and again, or an SST_WATCHER_DEBOUNCE that can't be read.
 type WarningEvent struct {
 	Message string
 }
@@ -36,9 +39,37 @@ type WatchConfig struct {
 	Watch project.Watch
 }
 
-// devQuiet is how long nothing in the project has to change before sst dev
-// publishes the changes.
-const devQuiet = time.Second
+// defaultQuiet is how long nothing in the project has to change before sst
+// dev publishes the changes, unless SST_WATCHER_DEBOUNCE says otherwise.
+const defaultQuiet = time.Second
+
+// devQuiet is the window of sst dev, from SST_WATCHER_DEBOUNCE. debounceErr
+// is why its value was ignored, which Start logs.
+var devQuiet, debounceErr = debounce(flag.SST_WATCHER_DEBOUNCE)
+
+// debounce reads SST_WATCHER_DEBOUNCE: a whole number of milliseconds, 0 or
+// more, that a time.Duration holds. Unset, or anything else, the window is
+// defaultQuiet.
+func debounce(value string) (time.Duration, error) {
+	if value == "" {
+		return defaultQuiet, nil
+	}
+	ms, err := strconv.ParseInt(value, 10, 64)
+	if err != nil || ms < 0 || ms > math.MaxInt64/int64(time.Millisecond) {
+		return defaultQuiet, fmt.Errorf("SST_WATCHER_DEBOUNCE is %q, not a number of milliseconds", value)
+	}
+	return time.Duration(ms) * time.Millisecond, nil
+}
+
+// DebounceWarning is the warning about an SST_WATCHER_DEBOUNCE that can't be
+// read, or nil, for the UI to show when sst dev starts. Start logs it too, but
+// on the bus it would come before the UI listens.
+func DebounceWarning() *WarningEvent {
+	if debounceErr == nil {
+		return nil
+	}
+	return &WarningEvent{Message: fmt.Sprintf("%v: sst dev waits %d ms.", debounceErr, defaultQuiet.Milliseconds())}
+}
 
 // quiet is the window the watcher uses: devQuiet, which the tests shorten.
 // A test sets it before it starts a watcher, and the tests don't run in
@@ -57,10 +88,11 @@ var quiet = devQuiet
 // content written right after joins the same publish.
 //
 // What it costs: sst dev starts a build a window after the last change, not
-// at the first, and a file that never stops changing, such as a database or a
-// log inside the watched paths, holds back every publish until it stops.
-// watch.ignore leaves such a file out. So the limiter names the file that
-// changed most once it has held the changes back for warnAfter windows.
+// at the first. Files that never stop changing, such as a database, a log or
+// a bundler's output inside the watched paths, would hold back every publish.
+// So once the changes have been held back for warnAfter windows, the limiter
+// publishes what changed, and again every warnAfter windows while they go on,
+// and names what keeps changing, once, so it can go into watch.ignore.
 type changeLimiter struct {
 	mu     sync.Mutex
 	window time.Duration
@@ -74,9 +106,9 @@ type changeLimiter struct {
 	last    time.Time
 	waiting bool
 	publish func(paths []string)
-	// warn is told about the file that changed most, once the changes have
-	// been held back for warnAfter windows, and once until the next publish
-	warn   func(path string, changes int, over time.Duration)
+	// warn is told what keeps changing, once the changes have been held back
+	// for warnAfter windows, and once until they stop
+	warn   func(churn)
 	warned bool
 	closed bool
 	// now and afterFunc are time.Now and time.AfterFunc, which a test replaces
@@ -85,16 +117,50 @@ type changeLimiter struct {
 	afterFunc func(time.Duration, func())
 }
 
-// warnAfter is how many windows the changes are held back before the limiter
-// warns: ten seconds in sst dev.
+// warnAfter is how many windows the changes are held back, ten seconds in sst
+// dev, before the limiter publishes them anyway and warns, and how many times a
+// file has to change for the warning to name it rather than its directory.
 const warnAfter = 10
+
+// churn is what keeps the changes from stopping: a file, or a directory where
+// file after file changes, like a bundler's output with new names every build.
+type churn struct {
+	path string
+	dir  bool
+	// how many times the file changed, or how many files in the directory did
+	count int
+	over  time.Duration
+}
+
+// churnMessage is the warning about what keeps changing, which names it
+// relative to root, the project's. The project root itself is never named:
+// "." in watch.ignore would leave out every file.
+func churnMessage(root string, c churn) string {
+	name := c.path
+	if rel, err := filepath.Rel(root, c.path); err == nil {
+		name = rel
+	}
+	over := c.over.Round(time.Millisecond)
+	if over >= time.Second {
+		over = over.Round(time.Second)
+	}
+	const advice = " To avoid a build and deploy loop, add %s to watch.ignore and restart sst dev."
+	switch {
+	case !c.dir:
+		return fmt.Sprintf("%s keeps changing (%d times in %s)."+advice, name, c.count, over, name)
+	case name == ".":
+		return fmt.Sprintf("Files in the project root keep changing (%d in %s)."+advice, c.count, over, "them")
+	default:
+		return fmt.Sprintf("Files in %s keep changing (%d in %s)."+advice, name, c.count, over, name)
+	}
+}
 
 func newChangeLimiter(window time.Duration, publish func(paths []string)) *changeLimiter {
 	return &changeLimiter{
 		window:    window,
 		changes:   map[string]int{},
 		publish:   publish,
-		warn:      func(string, int, time.Duration) {},
+		warn:      func(churn) {},
 		now:       time.Now,
 		afterFunc: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 	}
@@ -128,29 +194,57 @@ func (l *changeLimiter) flush() {
 	}
 	now := l.now()
 	if rest := l.last.Add(l.window).Sub(now); rest > 0 {
-		if held := now.Sub(l.first); !l.warned && held >= warnAfter*l.window {
-			l.warned = true
-			path := l.mostChanged()
-			l.warn(path, l.changes[path], held)
+		if held := now.Sub(l.first); held >= warnAfter*l.window {
+			if !l.warned {
+				l.warned = true
+				l.warn(l.whatChurns(held))
+			}
+			// the changes go on: publish those so far, and hold the next ones
+			// back for as long at most
+			l.first = now
+			l.publishChanges()
 		}
 		l.afterFunc(rest, l.flush)
 		return
 	}
+	l.waiting, l.warned = false, false
+	l.publishChanges()
+}
+
+// publishChanges publishes the files changed since the last publish, if any.
+func (l *changeLimiter) publishChanges() {
+	if len(l.files) == 0 {
+		return
+	}
 	files := l.files
-	l.files, l.changes, l.waiting, l.warned = nil, map[string]int{}, false, false
+	l.files, l.changes = nil, map[string]int{}
 	l.publish(files)
 }
 
-// mostChanged is the file that changed most since the last publish, the first
-// to change of those that changed as many times.
-func (l *changeLimiter) mostChanged() string {
+// whatChurns is what kept the changes from stopping since the last publish:
+// the file that changed most, when it changed warnAfter times, or else the
+// directory where the most files changed. A tie goes to the first to get
+// there.
+func (l *changeLimiter) whatChurns(over time.Duration) churn {
 	most := ""
 	for _, path := range l.files {
 		if most == "" || l.changes[path] > l.changes[most] {
 			most = path
 		}
 	}
-	return most
+	if l.changes[most] >= warnAfter {
+		return churn{path: most, count: l.changes[most], over: over}
+	}
+	files := map[string]int{}
+	most = ""
+	for _, path := range l.files {
+		dir := filepath.Dir(path)
+		files[dir]++
+		if most == "" || files[dir] > files[most] {
+			most = dir
+		}
+	}
+	return churn{path: most, dir: true, count: files[most], over: over}
 }
 
 // close stops publishing, including from a window still waiting to end, so a
@@ -456,21 +550,17 @@ func Start(ctx context.Context, config WatchConfig) error {
 		return err
 	}
 	defer b.Close()
-	log.Info("watching", "backend", b.Name(), "recursive", b.Recursive())
+	log.Info("watching", "backend", b.Name(), "recursive", b.Recursive(), "debounce", quiet)
+	if debounceErr != nil {
+		log.Warn("ignoring SST_WATCHER_DEBOUNCE, using the default", "err", debounceErr, "debounce", defaultQuiet)
+	}
 
 	limiter := newChangeLimiter(quiet, func(paths []string) {
 		bus.Publish(&FilesChangedEvent{Paths: paths})
 	})
-	limiter.warn = func(path string, changes int, over time.Duration) {
-		log.Warn("a file keeps changing, holding back builds and deploys", "path", path, "changes", changes, "over", over)
-		name := path
-		if rel, err := filepath.Rel(config.Root, path); err == nil {
-			name = rel
-		}
-		bus.Publish(&WarningEvent{Message: fmt.Sprintf(
-			"%s changed %d times in %s: sst dev waits for files to stop changing before it builds and deploys. Add it to watch.ignore if sst dev doesn't need it.",
-			name, changes, over.Round(time.Second),
-		)})
+	limiter.warn = func(c churn) {
+		log.Warn("files keep changing, publishing them anyway", "path", c.path, "dir", c.dir, "count", c.count, "over", c.over)
+		bus.Publish(&WarningEvent{Message: churnMessage(config.Root, c)})
 	}
 	defer limiter.close()
 	publishChange := limiter.change

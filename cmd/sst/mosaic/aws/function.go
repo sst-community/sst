@@ -1158,7 +1158,9 @@ func reusableBuild(build *runtime.BuildOutput, handlerBuilt bool) bool {
 }
 
 // How long after the watcher reports changed files the functions that use them
-// are built again. The files reported in that time are taken together.
+// are built again. The watcher already waits for the files to stop changing:
+// this only takes together reports that come closer, as with a short
+// SST_WATCHER_DEBOUNCE.
 const rebuildDelay = 100 * time.Millisecond
 
 // longestInvocation is how long a worker running an invocation through a
