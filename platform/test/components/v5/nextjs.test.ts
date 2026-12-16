@@ -2,6 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { afterAll, expect, it } from "vitest";
+import { rejectionsOf } from "../../helpers/rejections";
 import { ssrSiteSuite } from "./ssr-site.suite";
 
 // A Next.js app as OpenNext builds it. `buildCommand: "true"` stands in for
@@ -152,6 +153,53 @@ ssrSiteSuite(
           await pulumi.resolve(next.nodes.revalidationTable),
         ).toBeUndefined();
         await pulumi.settle();
+      });
+
+      it("builds with the OpenNext version for the app's Next.js version", async () => {
+        // An npx that fails, so the build's command is in its error
+        const bin = path.join(app, "bin");
+        fs.mkdirSync(bin, { recursive: true });
+        fs.writeFileSync(path.join(bin, "npx"), "#!/bin/sh\nexit 3\n", {
+          mode: 0o755,
+        });
+        const versions = {
+          Next16: ["16.5.0", "4.3.0"],
+          Next161: ["16.1.0", "3.9.14"],
+          Next14: ["14.2.15", "3.6.6"],
+          NextDev: ["workspace:*", "3.9.14"],
+        };
+        const Nextjs = Site() as any;
+        const failures = await rejectionsOf(async () => {
+          for (const [name, [next]] of Object.entries(versions)) {
+            const dir = path.join(app, name);
+            writeSite(dir);
+            fs.writeFileSync(
+              path.join(dir, "package.json"),
+              JSON.stringify({
+                name: "web",
+                [name === "NextDev" ? "devDependencies" : "dependencies"]: {
+                  next,
+                },
+              }),
+            );
+            new Nextjs(name, {
+              path: dir,
+              environment: { PATH: `${bin}:${process.env.PATH}` },
+            });
+          }
+          await pulumi.settle();
+        });
+        const messages = [
+          ...new Set(failures.map((f) => (f as Error).message.trim())),
+        ];
+        expect(messages.sort()).toEqual(
+          Object.entries(versions)
+            .map(
+              ([name, [, openNext]]) =>
+                `Failed to build the "${name}" site: \`npx --yes @opennextjs/aws@${openNext} build\` exited with 3.`,
+            )
+            .sort(),
+        );
       });
     },
   },
