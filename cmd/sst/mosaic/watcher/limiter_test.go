@@ -191,5 +191,74 @@ func TestChangeLimiterForgetsWhatItPublished(t *testing.T) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	assert.Empty(t, l.files)
-	assert.Empty(t, l.changed)
+	assert.Empty(t, l.changes)
+}
+
+// warnings keeps what the limiter warns about.
+type warnings struct {
+	mu   sync.Mutex
+	list []warning
+}
+
+type warning struct {
+	path    string
+	changes int
+	over    time.Duration
+}
+
+func (w *warnings) add(path string, changes int, over time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.list = append(w.list, warning{path, changes, over})
+}
+
+func (w *warnings) all() []warning {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return append([]warning(nil), w.list...)
+}
+
+// A file that keeps changing holds the window open. Once it has been open for
+// ten windows, the limiter names the file that changed most, once.
+func TestChangeLimiterWarnsAboutAFileThatKeepsChanging(t *testing.T) {
+	l, p, clock := newTestLimiter(t)
+	w := &warnings{}
+	l.warn = w.add
+	l.change("handler.ts")
+	for range 30 {
+		l.change("dev.db")
+		clock.advance(testWindow / 2)
+	}
+	assert.Equal(t, 0, p.count(), "nothing is published while dev.db keeps changing")
+	require.Len(t, w.all(), 1, "one warning, however long it goes on")
+	assert.Equal(t, warning{"dev.db", 20, 10 * testWindow}, w.all()[0])
+}
+
+func TestChangeLimiterDoesNotWarnBeforeTenWindows(t *testing.T) {
+	l, p, clock := newTestLimiter(t)
+	w := &warnings{}
+	l.warn = w.add
+	for range 17 {
+		l.change("dev.db")
+		clock.advance(testWindow / 2)
+	}
+	clock.advance(testWindow)
+	assert.Equal(t, 1, p.count())
+	assert.Empty(t, w.all())
+}
+
+// After a publish, a file that keeps changing again is warned about again.
+func TestChangeLimiterWarnsAgainAfterAPublish(t *testing.T) {
+	l, p, clock := newTestLimiter(t)
+	w := &warnings{}
+	l.warn = w.add
+	for round := range 2 {
+		for range 25 {
+			l.change("dev.db")
+			clock.advance(testWindow / 2)
+		}
+		clock.advance(testWindow)
+		assert.Equal(t, round+1, p.count())
+		assert.Len(t, w.all(), round+1)
+	}
 }

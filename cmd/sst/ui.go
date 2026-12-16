@@ -13,6 +13,7 @@ import (
 	"github.com/sst/sst/v3/cmd/sst/mosaic/socket"
 	"github.com/sst/sst/v3/cmd/sst/mosaic/ui"
 	"github.com/sst/sst/v3/cmd/sst/mosaic/ui/common"
+	"github.com/sst/sst/v3/cmd/sst/mosaic/watcher"
 	"github.com/sst/sst/v3/internal/util"
 	"github.com/sst/sst/v3/pkg/project"
 	"github.com/sst/sst/v3/pkg/server"
@@ -93,6 +94,7 @@ func CmdUI(c *cli.Cli) error {
 			typescript.WarningEvent{},
 			aws.ConcurrencyWarningEvent{},
 			socket.WarningEvent{},
+			watcher.WarningEvent{},
 			project.PolicyAdvisoryEvent{},
 		)
 	}

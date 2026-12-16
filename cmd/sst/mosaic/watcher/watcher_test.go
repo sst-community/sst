@@ -212,14 +212,63 @@ func TestStartPicksUpImmediateEditsAfterNewFileDiscovery(t *testing.T) {
 	require.NoError(t, <-errCh)
 }
 
+// useQuiet makes the watcher a test starts wait for d, until the test ends.
+func useQuiet(t *testing.T, d time.Duration) {
+	short := quiet
+	quiet = d
+	t.Cleanup(func() { quiet = short })
+}
+
 // useDevQuiet makes the watcher a test starts wait as long as in sst dev. A test
 // that counts the publishes of one change needs it: the backend's reports of
 // that change can come further apart than the tests' short window. On CI,
 // kqueue reported a file in a new directory twice, more than 50 ms apart.
 func useDevQuiet(t *testing.T) {
-	short := quiet
-	quiet = devQuiet
-	t.Cleanup(func() { quiet = short })
+	useQuiet(t, devQuiet)
+}
+
+// A file that keeps changing holds back the publish, and sst dev says which
+// file it is, so it can be left out with watch.ignore.
+func TestStartWarnsAboutAFileThatKeepsChanging(t *testing.T) {
+	// a window the writes below come well within, even on a busy runner
+	useQuiet(t, 200*time.Millisecond)
+	root := t.TempDir()
+	path := filepath.Join(root, "data", "dev.db")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events := bus.SubscribeAll()
+	defer bus.Unsubscribe(events)
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- Start(ctx, WatchConfig{Root: root, Watch: project.Watch{}})
+	}()
+	waitForWatcherReady(t, filepath.Join(root, "watcher-ready.txt"), events)
+
+	var warning *WarningEvent
+	deadline := time.Now().Add(10*quiet + 3*time.Second)
+	for warning == nil && time.Now().Before(deadline) {
+		require.NoError(t, os.WriteFile(path, []byte(time.Now().String()), 0644))
+		time.Sleep(20 * time.Millisecond)
+		for drained := false; !drained; {
+			select {
+			case evt := <-events:
+				if w, ok := evt.(*WarningEvent); ok {
+					warning = w
+				}
+			default:
+				drained = true
+			}
+		}
+	}
+	require.NotNil(t, warning, "expected a warning about %s", path)
+	assert.Contains(t, warning.Message, filepath.Join("data", "dev.db")+" changed ")
+	assert.Contains(t, warning.Message, "watch.ignore")
+
+	cancel()
+	require.NoError(t, <-errCh)
 }
 
 // A save that truncates the file and then writes it, as Node's fs.writeFile

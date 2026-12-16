@@ -2,6 +2,7 @@ package watcher
 
 import (
 	"context"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -23,6 +24,13 @@ type FilesChangedEvent struct {
 	Paths []string
 }
 
+// WarningEvent is something about the watched files that the person running
+// sst dev should know: a file that keeps changing holds back every build and
+// deploy.
+type WarningEvent struct {
+	Message string
+}
+
 type WatchConfig struct {
 	Root  string
 	Watch project.Watch
@@ -33,6 +41,8 @@ type WatchConfig struct {
 const devQuiet = time.Second
 
 // quiet is the window the watcher uses: devQuiet, which the tests shorten.
+// A test sets it before it starts a watcher, and the tests don't run in
+// parallel, so no watcher reads it while it changes.
 var quiet = devQuiet
 
 // changeLimiter publishes the files that changed once nothing has changed for
@@ -49,29 +59,42 @@ var quiet = devQuiet
 // What it costs: sst dev starts a build a window after the last change, not
 // at the first, and a file that never stops changing, such as a database or a
 // log inside the watched paths, holds back every publish until it stops.
-// watch.ignore leaves such a file out.
+// watch.ignore leaves such a file out. So the limiter names the file that
+// changed most once it has held the changes back for warnAfter windows.
 type changeLimiter struct {
 	mu     sync.Mutex
 	window time.Duration
-	// the files changed since the last publish, in the order they first changed
+	// the files changed since the last publish, in the order they first
+	// changed, and how many times each changed
 	files   []string
-	changed map[string]bool
-	// when the last change came, and whether a timer waits for the window to end
+	changes map[string]int
+	// when the first and the last of those changes came, and whether a timer
+	// waits for the window to end
+	first   time.Time
 	last    time.Time
 	waiting bool
 	publish func(paths []string)
-	closed  bool
+	// warn is told about the file that changed most, once the changes have
+	// been held back for warnAfter windows, and once until the next publish
+	warn   func(path string, changes int, over time.Duration)
+	warned bool
+	closed bool
 	// now and afterFunc are time.Now and time.AfterFunc, which a test replaces
 	// with a clock of its own
 	now       func() time.Time
 	afterFunc func(time.Duration, func())
 }
 
+// warnAfter is how many windows the changes are held back before the limiter
+// warns: ten seconds in sst dev.
+const warnAfter = 10
+
 func newChangeLimiter(window time.Duration, publish func(paths []string)) *changeLimiter {
 	return &changeLimiter{
 		window:    window,
-		changed:   map[string]bool{},
+		changes:   map[string]int{},
 		publish:   publish,
+		warn:      func(string, int, time.Duration) {},
 		now:       time.Now,
 		afterFunc: func(d time.Duration, f func()) { time.AfterFunc(d, f) },
 	}
@@ -83,13 +106,14 @@ func (l *changeLimiter) change(path string) {
 	if l.closed {
 		return
 	}
-	if !l.changed[path] {
-		l.changed[path] = true
+	if l.changes[path] == 0 {
 		l.files = append(l.files, path)
 	}
+	l.changes[path]++
 	l.last = l.now()
 	if !l.waiting {
 		l.waiting = true
+		l.first = l.last
 		l.afterFunc(l.window, l.flush)
 	}
 }
@@ -102,13 +126,31 @@ func (l *changeLimiter) flush() {
 	if l.closed {
 		return
 	}
-	if rest := l.last.Add(l.window).Sub(l.now()); rest > 0 {
+	now := l.now()
+	if rest := l.last.Add(l.window).Sub(now); rest > 0 {
+		if held := now.Sub(l.first); !l.warned && held >= warnAfter*l.window {
+			l.warned = true
+			path := l.mostChanged()
+			l.warn(path, l.changes[path], held)
+		}
 		l.afterFunc(rest, l.flush)
 		return
 	}
 	files := l.files
-	l.files, l.changed, l.waiting = nil, map[string]bool{}, false
+	l.files, l.changes, l.waiting, l.warned = nil, map[string]int{}, false, false
 	l.publish(files)
+}
+
+// mostChanged is the file that changed most since the last publish, the first
+// to change of those that changed as many times.
+func (l *changeLimiter) mostChanged() string {
+	most := ""
+	for _, path := range l.files {
+		if most == "" || l.changes[path] > l.changes[most] {
+			most = path
+		}
+	}
+	return most
 }
 
 // close stops publishing, including from a window still waiting to end, so a
@@ -419,6 +461,17 @@ func Start(ctx context.Context, config WatchConfig) error {
 	limiter := newChangeLimiter(quiet, func(paths []string) {
 		bus.Publish(&FilesChangedEvent{Paths: paths})
 	})
+	limiter.warn = func(path string, changes int, over time.Duration) {
+		log.Warn("a file keeps changing, holding back builds and deploys", "path", path, "changes", changes, "over", over)
+		name := path
+		if rel, err := filepath.Rel(config.Root, path); err == nil {
+			name = rel
+		}
+		bus.Publish(&WarningEvent{Message: fmt.Sprintf(
+			"%s changed %d times in %s: sst dev waits for files to stop changing before it builds and deploys. Add it to watch.ignore if sst dev doesn't need it.",
+			name, changes, over.Round(time.Second),
+		)})
+	}
 	defer limiter.close()
 	publishChange := limiter.change
 
