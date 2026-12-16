@@ -10,6 +10,7 @@ import {
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { mockPulumi } from "../../helpers/graph";
 import { applyErrors } from "../../helpers/apply-errors";
+import { runtime } from "../../../src/components/runtime";
 
 const ROLE = "aws:iam/role:Role";
 const LAMBDA = "aws:lambda/function:Function";
@@ -183,6 +184,18 @@ describe("Function", () => {
         python: { container: { cache: false } },
       }),
       "a go function": () => ({ handler: "./src", runtime: "go" }),
+      // #285
+      "the nodejs26.x runtime": () => ({ handler, runtime: "nodejs26.x" }),
+      // SST 4's Function builds one too, with the same commands
+      "a runtime made of commands": () => ({
+        handler: "functions/ruby/app.handler",
+        runtime: runtime({
+          lambda: "ruby3.4",
+          build: { command: "bundle install" },
+          dev: { command: "bundle exec aws_lambda_ric $_HANDLER" },
+          watch: ["*.rb", "Gemfile.lock"],
+        }),
+      }),
       "injections around a streaming handler": () => ({
         handler,
         streaming: true,

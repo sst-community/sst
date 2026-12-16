@@ -38,6 +38,11 @@ import {
 } from "../../../../../src/components/component.js";
 import { Link } from "../../../../../src/components/link.js";
 import { VisibleError } from "../../../../../src/components/error.js";
+import {
+  type Runtime,
+  commandsOf,
+  isRuntime,
+} from "../../../../../src/components/runtime.js";
 import type { Input } from "../../../../../src/components/input.js";
 import {
   logicalName,
@@ -395,14 +400,11 @@ export interface FunctionArgs {
    */
   description?: Input<string>;
   /**
-   * The language runtime for the function.
+   * The language runtime for the function: one SST builds in, or a runtime made of
+   * commands, from `sst.runtime`, for one it doesn't.
    *
    * Node.js and Golang are officially supported. While, Python and Rust are
-   * community supported. Support for other runtimes are on the roadmap.
-   *
-   * A later release can move the default to a newer Node.js, and says so in its notes.
-   * A function that uses the default is then updated on its next deploy. Set `runtime`
-   * to keep it on one version.
+   * community supported.
    *
    * @default `"nodejs24.x"`
    *
@@ -412,12 +414,29 @@ export interface FunctionArgs {
    *   runtime: "nodejs24.x"
    * }
    * ```
+   *
+   * A runtime made of commands builds the function with its `build` command, runs it
+   * with its `dev` command in `sst dev`, and is deployed with the Lambda runtime it
+   * names. [Custom Runtimes](/docs/custom-runtimes/) has the rest.
+   *
+   * ```js
+   * {
+   *   runtime: sst.runtime({
+   *     lambda: "ruby3.4",
+   *     build: { command: "bundle install" },
+   *     dev: { command: "bundle exec aws_lambda_ric $_HANDLER" },
+   *     watch: ["*.rb", "Gemfile.lock"],
+   *   })
+   * }
+   * ```
    */
   runtime?: Input<
+    | Runtime
     | "nodejs18.x"
     | "nodejs20.x"
     | "nodejs22.x"
     | "nodejs24.x"
+    | "nodejs26.x"
     | "go"
     | "rust"
     | "provided.al2"
@@ -555,6 +574,9 @@ export interface FunctionArgs {
    * includes the name of the module in your `go.mod`. So in this case your `go.mod`
    * might be in `packages/functions/go` and `some_module` is the name of the
    * module.
+   *
+   * It can also be the path to a `main` package inside the module. For
+   * example, `packages/functions/go/cmd/api`.
    *
    * You can refer to [this example of deploying a Go function](/docs/examples/#aws-lambda-go).
    *
@@ -1856,7 +1878,9 @@ export class Function extends Component implements Link.Linkable {
   private urlResource: Output<lambda.FunctionUrl | undefined>;
   private eventInvokeConfig?: lambda.FunctionEventInvokeConfig;
 
-  // Made once for the app, and shared with sst.aws.v5.Function
+  // Made once in each run of the program, and shared with the frozen
+  // WebFunction and SST 5's Function, as main shares its key with its
+  // WebFunction through functionEncryptionKey()
   private static readonly encryptionKey = linkEncryptionKey;
 
   private static readonly devBridgeCode = devStubCode;
@@ -1888,16 +1912,9 @@ export class Function extends Component implements Link.Linkable {
     super(__pulumiType, name, args, opts);
     this.constructorName = name;
     this.durable = Boolean(args.durable);
-    // A $transform written for sst.aws.v5.Function runs on this one too, as
-    // they share a type, and a runtime from sst.runtime is only for that one
-    if (
-      typeof args.runtime === "object" &&
-      args.runtime !== null &&
-      !Output.isInstance(args.runtime)
-    )
-      throw new VisibleError(
-        `The "runtime" of the "${name}" function isn't a runtime's name. A runtime from sst.runtime is for sst.aws.v5.Function; a $transform that sets one runs on sst.aws.Function too, as they share a type.`,
-      );
+    // A runtime and injections given as they are are checked at once; given
+    // through outputs, as they resolve
+    refuseRuntime(asGiven(args.runtime), asGiven(args.injections));
 
     if (args.linkPermissions && args.role)
       throw new VisibleError(
@@ -1918,7 +1935,16 @@ export class Function extends Component implements Link.Linkable {
     const region = getRegionOutput({}, opts).region;
     const bootstrapData = region.apply((region) => bootstrap.forRegion(region));
     const injections = normalizeInjections();
-    const runtime = output(args.runtime ?? "nodejs24.x");
+    // A runtime from sst.runtime is built and run by its commands, and
+    // deployed with the Lambda runtime it names
+    const runtimeArg = output(args.runtime ?? "nodejs24.x");
+    const commands = runtimeArg.apply((runtime) =>
+      isRuntime(runtime) ? commandsOf(runtime) : undefined,
+    );
+    const runtime = runtimeArg.apply((runtime) => {
+      refuseRuntime(runtime, undefined);
+      return isRuntime(runtime) ? runtime.lambda : runtime;
+    });
     const timeout = normalizeTimeout();
     const memory = normalizeMemory();
     const storage = output(args.storage).apply((v) => v ?? "512 MB");
@@ -1961,22 +1987,31 @@ export class Function extends Component implements Link.Linkable {
     this.urlResource = urlResource;
     this.eventInvokeConfig = eventInvokeConfig;
 
-    const buildInput = output({
-      functionID: name,
-      handler: args.handler,
-      bundle: args.bundle,
-      logGroup: logGroup.apply((l) => l?.name),
-      encryptionKey: Function.encryptionKey().base64,
-      runtime,
-      links: output(linkData).apply((input) =>
-        Object.fromEntries(input.map((item) => [item.name, item.properties])),
-      ),
-      copyFiles,
-      properties: output({ nodejs, python: args.python }).apply((val) => ({
-        ...(val.nodejs || val.python),
-        architecture,
-      })),
-      dev,
+    const buildInput = all([
+      output({
+        functionID: name,
+        handler: args.handler,
+        bundle: args.bundle,
+        logGroup: logGroup.apply((l) => l?.name),
+        encryptionKey: Function.encryptionKey().base64,
+        runtime,
+        links: output(linkData).apply((input) =>
+          Object.fromEntries(input.map((item) => [item.name, item.properties])),
+        ),
+        copyFiles,
+        properties: output({ nodejs, python: args.python }).apply((val) => ({
+          ...(val.nodejs || val.python),
+          architecture,
+        })),
+        dev,
+      }),
+      runtimeArg,
+      commands,
+      injections,
+    ]).apply(([input, runtime, commands, injections]) => {
+      if (!commands) return input;
+      refuseRuntime(runtime, injections);
+      return { ...input, commands };
     });
 
     buildInput.apply(async (input) => {
@@ -1993,7 +2028,7 @@ export class Function extends Component implements Link.Linkable {
             links,
             args.handler,
             args.bundle,
-            args.runtime,
+            runtime,
             nodejs,
             copyFiles,
           ]).apply(
@@ -2018,6 +2053,34 @@ export class Function extends Component implements Link.Linkable {
       },
       _hint: args._skipHint ? undefined : urlEndpoint,
     });
+
+    // A value given as it is, not through an output or a promise
+    function asGiven(value: unknown) {
+      return Output.isInstance(value) || value instanceof Promise
+        ? undefined
+        : value;
+    }
+
+    // A runtime is a runtime's name or one from sst.runtime, and a runtime
+    // from sst.runtime builds a function that takes no injections
+    function refuseRuntime(runtime: unknown, injections: unknown) {
+      if (
+        runtime !== undefined &&
+        typeof runtime !== "string" &&
+        !isRuntime(runtime)
+      )
+        throw new VisibleError(
+          `The "runtime" of the "${name}" function is a runtime's name, like "nodejs24.x", or a runtime from sst.runtime.`,
+        );
+      if (
+        isRuntime(runtime) &&
+        Array.isArray(injections) &&
+        injections.length > 0
+      )
+        throw new VisibleError(
+          `The "${name}" function has "injections", which are for a Node.js function SST builds, not one built by a runtime from sst.runtime.`,
+        );
+    }
 
     function normalizeDev() {
       return all([args.dev, args.live]).apply(
@@ -2059,59 +2122,48 @@ export class Function extends Component implements Link.Linkable {
         args.link,
         args.streaming,
         args.bundle,
-        dev.apply((dev) => (dev ? Function.appsync() : undefined)),
-      ]).apply(
-        ([
-          environment,
-          dev,
-          bootstrap,
-          key,
-          link,
-          streaming,
-          bundle,
-          appsync,
-        ]) => {
-          const result = environment ?? {};
-          result.SST_RESOURCE_App = JSON.stringify({
-            name: $app.name,
-            stage: $app.stage,
-          });
-          for (const linkable of link || []) {
-            if (!Link.isLinkable(linkable)) continue;
-            const def = linkable.getSSTLink();
-            for (const item of def.include || []) {
-              if (item.type === "environment") Object.assign(result, item.env);
-            }
+        dev.apply((dev) => dev ? Function.appsync() : undefined),
+      ]).apply(([environment, dev, bootstrap, key, link, streaming, bundle, appsync]) => {
+        const result = environment ?? {};
+        result.SST_RESOURCE_App = JSON.stringify({
+          name: $app.name,
+          stage: $app.stage,
+        });
+        for (const linkable of link || []) {
+          if (!Link.isLinkable(linkable)) continue;
+          const def = linkable.getSSTLink();
+          for (const item of def.include || []) {
+            if (item.type === "environment") Object.assign(result, item.env);
           }
-          result.SST_KEY = key;
-          // When a shared `bundle` is used, multiple functions write into the
-          // same output directory — the Go runtime namespaces the encrypted
-          // resource file under `.sst/<FunctionID>/resource.enc` to avoid a
-          // concurrent-write race that corrupts the ciphertext, AND so each
-          // Lambda's uploaded zip can exclude every sibling's subtree (the
-          // zipper filters on `.sst/<otherFunctionID>/`). Point each Lambda
-          // at its own file to match.
-          result.SST_KEY_FILE = bundle
-            ? `.sst/${name}/resource.enc`
-            : "resource.enc";
-          if (dev) {
-            result.SST_REGION = process.env.SST_AWS_REGION!;
-            result.SST_APPSYNC_HTTP = appsync!.http;
-            result.SST_APPSYNC_REALTIME = appsync!.realtime;
-            result.SST_FUNCTION_ID = name;
-            result.SST_APP = $app.name;
-            result.SST_STAGE = $app.stage;
-            result.SST_ASSET_BUCKET = bootstrap.asset;
-            if (process.env.SST_FUNCTION_TIMEOUT) {
-              result.SST_FUNCTION_TIMEOUT = process.env.SST_FUNCTION_TIMEOUT;
-            }
-            if (streaming) {
-              result.SST_FUNCTION_STREAMING = "true";
-            }
+        }
+        result.SST_KEY = key;
+        // When a shared `bundle` is used, multiple functions write into the
+        // same output directory — the Go runtime namespaces the encrypted
+        // resource file under `.sst/<FunctionID>/resource.enc` to avoid a
+        // concurrent-write race that corrupts the ciphertext, AND so each
+        // Lambda's uploaded zip can exclude every sibling's subtree (the
+        // zipper filters on `.sst/<otherFunctionID>/`). Point each Lambda
+        // at its own file to match.
+        result.SST_KEY_FILE = bundle
+          ? `.sst/${name}/resource.enc`
+          : "resource.enc";
+        if (dev) {
+          result.SST_REGION = process.env.SST_AWS_REGION!;
+          result.SST_APPSYNC_HTTP = appsync!.http;
+          result.SST_APPSYNC_REALTIME = appsync!.realtime;
+          result.SST_FUNCTION_ID = name;
+          result.SST_APP = $app.name;
+          result.SST_STAGE = $app.stage;
+          result.SST_ASSET_BUCKET = bootstrap.asset;
+          if (process.env.SST_FUNCTION_TIMEOUT) {
+            result.SST_FUNCTION_TIMEOUT = process.env.SST_FUNCTION_TIMEOUT;
           }
-          return result;
-        },
-      );
+          if (streaming) {
+            result.SST_FUNCTION_STREAMING = "true";
+          }
+        }
+        return result;
+      });
     }
 
     function normalizeStreaming() {
@@ -2254,7 +2306,9 @@ export class Function extends Component implements Link.Linkable {
       if (!args.durable) return;
       const config = args.durable === true ? {} : args.durable;
       return {
-        timeout: output(config.timeout).apply((v) => toSeconds(v ?? "14 days")),
+        timeout: output(config.timeout).apply((v) =>
+          toSeconds(v ?? "14 days"),
+        ),
         retention: output(config.retention).apply((v) =>
           toDays(v ?? "30 days"),
         ),
@@ -2686,9 +2740,7 @@ export class Function extends Component implements Link.Linkable {
               $cli.paths.work,
               "artifacts",
               dev
-                ? `dev-bridge-${regionName}-${logicalName(
-                    path.basename(bundle),
-                  )}`
+                ? `dev-bridge-${regionName}-${logicalName(path.basename(bundle))}`
                 : name,
               "code.zip",
             );
@@ -2783,7 +2835,17 @@ export class Function extends Component implements Link.Linkable {
             });
 
             const hash = crypto.createHash("sha256");
-            hash.update(await fs.promises.readFile(zipPath));
+            // Hashed through a Uint8Array view of the same bytes, not the
+            // Buffer itself: when the app's lib and a nested @types/node
+            // disagree on Buffer's iterators, a Buffer is not a BinaryLike.
+            const zipBytes = await fs.promises.readFile(zipPath);
+            hash.update(
+              new Uint8Array(
+                zipBytes.buffer,
+                zipBytes.byteOffset,
+                zipBytes.byteLength,
+              ),
+            );
             const hashValue = hash.digest("hex");
             const assetBucket = region.apply((region) =>
               bootstrap.forRegion(region).then((d) => d.asset),
@@ -2808,9 +2870,7 @@ export class Function extends Component implements Link.Linkable {
 
             return new s3.BucketObjectv2(
               dev
-                ? `DevBridgeCode${logicalName(regionName)}${logicalName(
-                    path.basename(bundle),
-                  )}`
+                ? `DevBridgeCode${logicalName(regionName)}${logicalName(path.basename(bundle))}`
                 : `${name}Code`,
               {
                 key: dev
@@ -2956,8 +3016,8 @@ export class Function extends Component implements Link.Linkable {
               ...(dev
                 ? {
                     description: transformed[1].description
-                      ? output(transformed[1].description).apply((v) =>
-                          v ? `${v.substring(0, 240)} (live)` : "live",
+                      ? output(transformed[1].description).apply(
+                          (v) => (v ? `${v.substring(0, 240)} (live)` : "live"),
                         )
                       : "live",
                     runtime: resolveDevRuntime(),
