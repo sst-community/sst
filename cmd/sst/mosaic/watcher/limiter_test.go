@@ -147,9 +147,9 @@ func TestChangeLimiterWaitsForEveryFile(t *testing.T) {
 	assert.Equal(t, "f29.ts", files[30])
 }
 
-// Whether a change falls in the window is the limiter's clock's, not how long
-// the machine took between them: a slow CI runner once took longer than the
-// window between two changes, and the test saw a second publish (#389).
+// Whether a change falls in the window is up to the limiter's clock, not to how
+// long the machine took between the changes, so a slow CI runner can't split
+// one window in two (#389).
 func TestChangeLimiterWindowFollowsItsClock(t *testing.T) {
 	l, p, _ := newTestLimiter(t)
 	l.change("handler.ts")

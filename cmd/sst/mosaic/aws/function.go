@@ -1157,8 +1157,8 @@ func reusableBuild(build *runtime.BuildOutput, handlerBuilt bool) bool {
 	return !handlerBuilt || handlerFileExists(build)
 }
 
-// How long after a file changes the functions that use it are built again. The
-// files that change in that time are taken together.
+// How long after the watcher reports changed files the functions that use them
+// are built again. The files reported in that time are taken together.
 const rebuildDelay = 100 * time.Millisecond
 
 // longestInvocation is how long a worker running an invocation through a

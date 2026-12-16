@@ -139,7 +139,7 @@ func TestStartDiscoversFilesInNewDirectories(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		require.NoError(t, os.WriteFile(path, []byte(time.Now().String()), 0644))
-		if waitForFileChangedEvent(events, path, 200*time.Millisecond) {
+		if waitForFilesChangedEvent(events, path, quiet+200*time.Millisecond) {
 			cancel()
 			require.NoError(t, <-errCh)
 			return
@@ -172,7 +172,7 @@ func TestStartWatchesNewDirectories(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		require.NoError(t, os.WriteFile(path, []byte(time.Now().String()), 0644))
-		if waitForFileChangedEvent(events, path, 200*time.Millisecond) {
+		if waitForFilesChangedEvent(events, path, quiet+200*time.Millisecond) {
 			cancel()
 			require.NoError(t, <-errCh)
 			return
@@ -203,19 +203,30 @@ func TestStartPicksUpImmediateEditsAfterNewFileDiscovery(t *testing.T) {
 
 	path := filepath.Join(dir, "handler.go")
 	require.NoError(t, os.WriteFile(path, []byte("package newpkg\n"), 0644))
-	require.True(t, waitForFileChangedEvent(events, path, 5*time.Second), "expected initial file change for %s", path)
+	require.True(t, waitForFilesChangedEvent(events, path, 5*time.Second), "expected initial file change for %s", path)
 
 	require.NoError(t, os.WriteFile(path, []byte("package newpkg\n\nfunc Handler() {}\n"), 0644))
-	require.True(t, waitForFileChangedEvent(events, path, 1*time.Second), "expected immediate follow-up file change for %s", path)
+	require.True(t, waitForFilesChangedEvent(events, path, 1*time.Second), "expected immediate follow-up file change for %s", path)
 
 	cancel()
 	require.NoError(t, <-errCh)
+}
+
+// useDevQuiet makes the watcher a test starts wait as long as in sst dev. A test
+// that counts the publishes of one change needs it: the backend's reports of
+// that change can come further apart than the tests' short window. On CI,
+// kqueue reported a file in a new directory twice, more than 50 ms apart.
+func useDevQuiet(t *testing.T) {
+	short := quiet
+	quiet = devQuiet
+	t.Cleanup(func() { quiet = short })
 }
 
 // A save that truncates the file and then writes it, as Node's fs.writeFile
 // and a shell redirection do, is one change, not one for the empty file and
 // one for the written one.
 func TestStartReportsATruncatingSaveOnce(t *testing.T) {
+	useDevQuiet(t)
 	root := t.TempDir()
 	path := filepath.Join(root, "src", "handler.go")
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0755))
@@ -231,6 +242,9 @@ func TestStartReportsATruncatingSaveOnce(t *testing.T) {
 		errCh <- Start(ctx, WatchConfig{Root: root, Watch: project.Watch{}})
 	}()
 	waitForWatcherReady(t, filepath.Join(root, "watcher-ready.txt"), events)
+	// The probe can have been written again since: let its changes be
+	// published before the save's.
+	time.Sleep(quiet + 200*time.Millisecond)
 
 	file, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0644)
 	require.NoError(t, err)
@@ -241,7 +255,7 @@ func TestStartReportsATruncatingSaveOnce(t *testing.T) {
 	require.NoError(t, file.Close())
 
 	reported := 0
-	deadline := time.After(time.Second)
+	deadline := time.After(2*quiet + time.Second)
 collect:
 	for {
 		select {
@@ -285,11 +299,11 @@ func TestStartOnlyWatchesConfiguredPaths(t *testing.T) {
 	unwatched := filepath.Join(root, "docs", "guide.md")
 	require.NoError(t, os.MkdirAll(filepath.Dir(unwatched), 0755))
 	require.NoError(t, os.WriteFile(unwatched, []byte("# docs\n"), 0644))
-	assert.False(t, waitForFileChangedEvent(events, unwatched, 750*time.Millisecond), "did not expect file change for %s", unwatched)
+	assert.False(t, waitForFilesChangedEvent(events, unwatched, 750*time.Millisecond), "did not expect file change for %s", unwatched)
 
 	watched := filepath.Join(watchedDir, "handler.go")
 	require.NoError(t, os.WriteFile(watched, []byte("package api\n"), 0644))
-	require.True(t, waitForFileChangedEvent(events, watched, 5*time.Second), "expected file change for %s", watched)
+	require.True(t, waitForFilesChangedEvent(events, watched, 5*time.Second), "expected file change for %s", watched)
 
 	cancel()
 	require.NoError(t, <-errCh)
@@ -380,10 +394,12 @@ func waitForWatcherReady(t *testing.T, probe string, events <-chan interface{}) 
 	t.Helper()
 
 	require.NoError(t, os.MkdirAll(filepath.Dir(probe), 0755))
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(5*time.Second + 4*quiet)
 	for time.Now().Before(deadline) {
 		require.NoError(t, os.WriteFile(probe, []byte(time.Now().String()), 0644))
-		if waitForFileChangedEvent(events, probe, 200*time.Millisecond) {
+		// the change is published a window after the write: writing again
+		// before then would start the window again
+		if waitForFilesChangedEvent(events, probe, quiet+200*time.Millisecond) {
 			return
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -392,7 +408,7 @@ func waitForWatcherReady(t *testing.T, probe string, events <-chan interface{}) 
 	t.Fatalf("timed out waiting for watcher startup")
 }
 
-func waitForFileChangedEvent(events <-chan interface{}, path string, timeout time.Duration) bool {
+func waitForFilesChangedEvent(events <-chan interface{}, path string, timeout time.Duration) bool {
 	deadline := time.After(timeout)
 	for {
 		select {
@@ -473,7 +489,7 @@ func TestStartSkipsHiddenDirsAndNodeModules(t *testing.T) {
 	watched := filepath.Join(root, "src", "handler.ts")
 	require.NoError(t, os.WriteFile(watched, []byte("x"), 0644))
 
-	seen := collectFileChangedEvents(events, 750*time.Millisecond)
+	seen := collectFilesChangedEvents(events, 750*time.Millisecond)
 	assert.True(t, seen[watched], "expected file change for %s", watched)
 	for _, path := range skipped {
 		assert.False(t, seen[path], "did not expect file change for %s", path)
@@ -505,7 +521,7 @@ func TestStartDiscoversDirectoryMovedIn(t *testing.T) {
 	moved := filepath.Join(root, "newpkg")
 	require.NoError(t, os.Rename(outside, moved))
 	path := filepath.Join(moved, "handler.go")
-	require.True(t, waitForFileChangedEvent(events, path, 5*time.Second), "expected file change for %s", path)
+	require.True(t, waitForFilesChangedEvent(events, path, 5*time.Second), "expected file change for %s", path)
 
 	cancel()
 	require.NoError(t, <-errCh)
@@ -534,7 +550,7 @@ func TestStartReportsGitHead(t *testing.T) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		require.NoError(t, os.WriteFile(head, []byte(time.Now().String()), 0644))
-		if waitForFileChangedEvent(events, head, 200*time.Millisecond) {
+		if waitForFilesChangedEvent(events, head, quiet+200*time.Millisecond) {
 			cancel()
 			require.NoError(t, <-errCh)
 			return
@@ -544,7 +560,7 @@ func TestStartReportsGitHead(t *testing.T) {
 	t.Fatalf("expected file change for %s", head)
 }
 
-func collectFileChangedEvents(events <-chan interface{}, window time.Duration) map[string]bool {
+func collectFilesChangedEvents(events <-chan interface{}, window time.Duration) map[string]bool {
 	seen := map[string]bool{}
 	deadline := time.After(window)
 	for {
@@ -777,7 +793,7 @@ func TestStartLegacyGlobDoesNotWatchNodeModules(t *testing.T) {
 
 	dep := filepath.Join(root, "node_modules", "pkg", "index.js")
 	require.NoError(t, os.WriteFile(dep, []byte("x"), 0644))
-	assert.False(t, waitForFileChangedEvent(events, dep, 750*time.Millisecond), "node_modules matched by a glob is still skipped")
+	assert.False(t, waitForFilesChangedEvent(events, dep, 750*time.Millisecond), "node_modules matched by a glob is still skipped")
 
 	cancel()
 	require.NoError(t, <-errCh)

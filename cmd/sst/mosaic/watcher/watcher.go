@@ -28,9 +28,12 @@ type WatchConfig struct {
 	Watch project.Watch
 }
 
-// quiet is how long nothing in the project has to change before the changes
-// are published. A test shortens it.
-var quiet = time.Second
+// devQuiet is how long nothing in the project has to change before sst dev
+// publishes the changes.
+const devQuiet = time.Second
+
+// quiet is the window the watcher uses: devQuiet, which the tests shorten.
+var quiet = devQuiet
 
 // changeLimiter publishes the files that changed once nothing has changed for
 // a window: every change, to any file, starts the window again. A save that
