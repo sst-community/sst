@@ -39,7 +39,6 @@ import (
 	stacksnapshot "github.com/pulumi/pulumi/pkg/v3/resource/stack/snapshot"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	utilenv "github.com/pulumi/pulumi/sdk/v3/go/common/util/env"
-	"github.com/sst/sst/v3/pkg/flag"
 )
 
 // Options say which state the backend serves.
@@ -51,6 +50,9 @@ type Options struct {
 	// Dir is where Pulumi may keep the credentials it stores for this backend.
 	// It should be the update's own working directory, which SST removes.
 	Dir string
+	// Report has the backend tell the UI what it does, as
+	// SST_PULUMI_JOURNALING_LOGS asks. Without it its lines are in sst.log only.
+	Report bool
 }
 
 // Server is the backend for one update.
@@ -116,7 +118,7 @@ func Start(opts Options) (*Server, error) {
 	s := &Server{
 		opts:   opts,
 		log:    slog.Default().With("service", "journal"),
-		report: reporter{on: flag.SST_PULUMI_JOURNALING_LOGS},
+		report: reporter{on: opts.Report},
 		start:  time.Now(),
 		// The same stack always gets the same ID.
 		stackID: uuid.NewSHA1(uuid.NameSpaceURL,
@@ -375,7 +377,7 @@ func (s *Server) close() {
 		"status", status, "batches", st.batches, "entries", st.entries, "bytes", st.bytesIn,
 		"applying", st.applying, "skipped", st.skipped, "events", st.events, "saves", st.saves, "saving", st.saving,
 		"slowest", st.slowest, "total", time.Since(s.start))
-	s.report.printf("%s: %s in %s, applied in %s, %d left the state as it was; %s in %s, slowest %s",
+	s.report.printf("update %s: %s in %s, applied in %s, %d left the state as it was; %s in %s, slowest %s",
 		status, count(st.entries, "entry", "entries"), count(st.batches, "batch", "batches"), seconds(st.applying),
 		st.skipped, count(st.saves, "save", "saves"), seconds(st.saving), seconds(st.slowest))
 }
@@ -390,7 +392,7 @@ func (s *Server) unsaved(err error) error {
 	s.saveErr = err
 	s.mu.Unlock()
 	s.log.Error("state not saved", "err", err)
-	s.report.printf("not saved, will try again: %v", err)
+	s.report.errorf("not saved, will try again: %v", err)
 	return err
 }
 
@@ -408,7 +410,7 @@ func (s *Server) fail(err error) error {
 	if s.failed == nil {
 		s.failed = err
 		s.log.Error("backend failed", "err", err)
-		s.report.printf("failed: %v", err)
+		s.report.errorf("failed: %v", err)
 	}
 	return s.failed
 }

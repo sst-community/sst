@@ -11,20 +11,30 @@ import (
 // it among its own lines, and `sst dev` gives it a pane of its own.
 type ReportEvent struct {
 	Message string
+	// Error marks a line about something that went wrong in the backend, which
+	// the UI prints as an error.
+	Error bool
 }
 
-// reporter tells the UI what the backend does, with
-// SST_PULUMI_JOURNALING_LOGS. Without it the backend's lines are in sst.log
-// only.
+// reporter tells the UI what the backend does, when Options.Report asks for
+// it. Without it the backend's lines are in sst.log only.
 type reporter struct {
 	on bool
 }
 
 func (r reporter) printf(format string, args ...any) {
+	r.publish(false, format, args...)
+}
+
+func (r reporter) errorf(format string, args ...any) {
+	r.publish(true, format, args...)
+}
+
+func (r reporter) publish(isError bool, format string, args ...any) {
 	if !r.on {
 		return
 	}
-	bus.Publish(&ReportEvent{Message: fmt.Sprintf(format, args...)})
+	bus.Publish(&ReportEvent{Message: fmt.Sprintf(format, args...), Error: isError})
 }
 
 func seconds(d time.Duration) string {
