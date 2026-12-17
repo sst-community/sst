@@ -1158,7 +1158,16 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
         `Invalid path ${path} in route ${route}. Path must start with "/".`,
       );
 
-    return { method, path, pathWithParent: (args.parent?.path ?? "") + path };
+    // The full path of the route in the API. With a `parent`, the route's path is
+    // relative to it: `GET /b` under `/svc` is `GET /svc/b`, and `GET /` is `GET /svc`.
+    const prefix = this.parentPrefix(args);
+    const pathWithParent = prefix && path === "/" ? prefix : prefix + path;
+    return { method, path, pathWithParent };
+  }
+
+  private parentPrefix(args: ApiGatewayV1RouteArgs) {
+    // The root resource's path is `/`, which adds nothing to the route's path.
+    return (args.parent?.path ?? "").replace(/\/+$/, "");
   }
 
   private buildRouteId(method: string, path: string, name?: string) {
@@ -1171,37 +1180,35 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
   }
 
   private createResource(path: string, args: ApiGatewayV1RouteArgs = {}) {
+    // A `parent` is an existing resource that this component doesn't create. The
+    // route's resources are created under it, keyed by their full path.
+    const prefix = this.parentPrefix(args);
+    if (args.parent && !this.resources[prefix || "/"])
+      this.resources[prefix || "/"] = output(args.parent.id);
+    if (path === "/") return;
+
     const pathParts = path.replace(/^\//, "").split("/");
     for (let i = 0, l = pathParts.length; i < l; i++) {
-      const parentPath =
-        (args.parent?.path ?? "") + "/" + pathParts.slice(0, i).join("/");
-      const subPath =
-        (args.parent?.path ?? "") + "/" + pathParts.slice(0, i + 1).join("/");
-      if (!this.resources[subPath] && !args.parent?.path.startsWith(subPath)) {
+      const parentPath = prefix + "/" + pathParts.slice(0, i).join("/");
+      const subPath = prefix + "/" + pathParts.slice(0, i + 1).join("/");
+      if (!this.resources[subPath]) {
         const suffix = logicalName(
           hashStringToPrettyString([this.api.id, subPath].join(""), 6),
         );
+        const resource = new apigateway.Resource(
+          `${this.constructorName}Resource${suffix}`,
+          {
+            restApi: this.api.id,
+            parentId:
+              i === 0
+                ? this.resources[prefix || "/"]
+                : this.resources[parentPath],
+            pathPart: pathParts[i],
+          },
+          { parent: this },
+        );
 
-        let resourceId: Output<string> | undefined;
-        if (args.parent && subPath === `${args.parent.path}/`) {
-          resourceId = output(args.parent.id);
-        } else {
-          const resource = new apigateway.Resource(
-            `${this.constructorName}Resource${suffix}`,
-            {
-              restApi: this.api.id,
-              parentId:
-                parentPath === `${args.parent?.path}/`
-                  ? args.parent?.id ?? this.api.rootResourceId
-                  : this.resources[parentPath],
-              pathPart: pathParts[i],
-            },
-            { parent: this },
-          );
-          resourceId = resource.id;
-        }
-
-        this.resources[subPath] = resourceId;
+        this.resources[subPath] = resource.id;
       }
     }
   }
