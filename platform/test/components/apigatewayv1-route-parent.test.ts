@@ -89,7 +89,9 @@ describe("ApiGatewayV1 route parent", () => {
     const nestedRoot = b.route("POST /", arn, { parent: svc });
     await settle([plain, nested, plainRoot, nestedRoot]);
     expect(await name(nested, "SameB")).toBe(await name(plain, "SameA"));
-    expect(await name(nestedRoot, "SameB")).toBe(await name(plainRoot, "SameA"));
+    expect(await name(nestedRoot, "SameB")).toBe(
+      await name(plainRoot, "SameA"),
+    );
     // and the resource it creates has the same name too
     expect(byPart("SameB", "hello").name.replace("SameB", "")).toBe(
       byPart("SameA", "hello").name.replace("SameA", ""),
