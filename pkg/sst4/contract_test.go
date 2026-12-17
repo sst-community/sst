@@ -395,7 +395,6 @@ func TestRegisterRPC(t *testing.T) {
 		"Resource.Aws.KvKeys",
 		"Resource.Aws.KvRoutesUpdate",
 		"Resource.Aws.MicrovmImagePrune",
-		"Resource.Aws.NatAddressRelease",
 		"Resource.Aws.OriginAccessIdentity",
 		"Resource.Aws.OriginAccessControl",
 		"Resource.Aws.RdsRoleLookup",
@@ -405,6 +404,7 @@ func TestRegisterRPC(t *testing.T) {
 		"Resource.Cloudflare.WorkerScript",
 		"Resource.Vercel.DnsRecord",
 		"Provider.Aws",
+		"Aws.NatAddressRelease",
 	} {
 		if err := server.RegisterName(name, probe{}); err == nil {
 			t.Errorf("%v isn't served", name)

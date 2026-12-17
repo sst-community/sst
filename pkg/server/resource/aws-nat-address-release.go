@@ -16,13 +16,19 @@ import (
 // the other still holds it. Pulumi deletes the old NAT only at the end of the
 // deploy, after the new one has failed.
 //
+// The Vpc component calls it over the RPC, as Aws.NatAddressRelease.Release,
+// from a hook that runs right before a NAT gateway or a NAT instance's Elastic
+// IP association is created. So it adds nothing to the state, and runs only
+// when a new NAT takes the addresses, after what that NAT depends on.
+//
 // With "ec2", it deletes the VPC's NAT gateways that hold the addresses. With
 // "managed", it takes the addresses off the VPC's NAT instances. It changes
 // nothing when the addresses are free or already on the right kind of NAT.
 //
 // It runs with the stage's AWS credentials, in the VPC's region. When it can't
 // look the addresses up, as for a VPC in another account, it leaves them as
-// they are and the deploy goes on as it did before.
+// they are and says why in its result, which the component shows the user;
+// the deploy goes on as it did before.
 type NatAddressRelease struct {
 	*AwsResource
 }
@@ -34,21 +40,25 @@ type NatAddressReleaseInputs struct {
 	Region        string   `json:"region"`
 }
 
-type NatAddressReleaseOutputs struct{}
-
-func (r *NatAddressRelease) Create(input *NatAddressReleaseInputs, output *CreateResult[NatAddressReleaseOutputs]) error {
-	if err := r.release(input); err != nil {
-		return err
-	}
-	*output = CreateResult[NatAddressReleaseOutputs]{ID: input.VpcId}
-	return nil
+type NatAddressReleaseOutputs struct {
+	// Warning says why the addresses were left as they are, when they
+	// couldn't be looked up
+	Warning string `json:"warning,omitempty"`
 }
 
-func (r *NatAddressRelease) Update(input *UpdateInput[NatAddressReleaseInputs, NatAddressReleaseOutputs], output *UpdateResult[NatAddressReleaseOutputs]) error {
-	if err := r.release(&input.News); err != nil {
+// natReleasePoll is how often the release looks whether the old NAT has let
+// go of the addresses
+var natReleasePoll = 5 * time.Second
+
+// natReleaseTimeout is how long the release waits for it
+var natReleaseTimeout = 10 * time.Minute
+
+func (r *NatAddressRelease) Release(input *NatAddressReleaseInputs, output *NatAddressReleaseOutputs) error {
+	warning, err := r.release(input)
+	if err != nil {
 		return err
 	}
-	*output = UpdateResult[NatAddressReleaseOutputs]{}
+	*output = NatAddressReleaseOutputs{Warning: warning}
 	return nil
 }
 
@@ -93,13 +103,13 @@ func natAddressesToRelease(natType string, addresses []natAddress, holders natAd
 	return gateways, associations
 }
 
-func (r *NatAddressRelease) release(input *NatAddressReleaseInputs) error {
+func (r *NatAddressRelease) release(input *NatAddressReleaseInputs) (string, error) {
 	if len(input.AllocationIds) == 0 || input.VpcId == "" {
-		return nil
+		return "", nil
 	}
 	cfg, err := r.config()
 	if err != nil {
-		return err
+		return "", err
 	}
 	if input.Region != "" {
 		cfg.Region = input.Region
@@ -109,7 +119,7 @@ func (r *NatAddressRelease) release(input *NatAddressReleaseInputs) error {
 	addresses, err := r.addresses(client, input.AllocationIds)
 	if err != nil {
 		slog.Warn("couldn't look up the nat addresses, leaving them as they are", "vpc", input.VpcId, "err", err)
-		return nil
+		return lookupWarning(input, err), nil
 	}
 	held := false
 	for _, a := range addresses {
@@ -118,17 +128,17 @@ func (r *NatAddressRelease) release(input *NatAddressReleaseInputs) error {
 		}
 	}
 	if !held {
-		return nil
+		return "", nil
 	}
 
 	holders, err := r.holders(client, input.VpcId)
 	if err != nil {
 		slog.Warn("couldn't look up the vpc's nat, leaving its addresses as they are", "vpc", input.VpcId, "err", err)
-		return nil
+		return lookupWarning(input, err), nil
 	}
 	gateways, associations := natAddressesToRelease(input.NatType, addresses, holders)
 	if len(gateways) == 0 && len(associations) == 0 {
-		return nil
+		return "", nil
 	}
 
 	for _, gw := range gateways {
@@ -138,37 +148,47 @@ func (r *NatAddressRelease) release(input *NatAddressReleaseInputs) error {
 		slog.Info("deleting the nat gateway that holds the nat address", "vpc", input.VpcId, "natGateway", gw)
 		_, err := client.DeleteNatGateway(r.context, &ec2.DeleteNatGatewayInput{NatGatewayId: aws.String(gw)})
 		if err != nil {
-			return fmt.Errorf("deleting NAT gateway %s, which holds the Elastic IP the NAT instance needs: %w", gw, err)
+			return "", fmt.Errorf("deleting NAT gateway %s, which holds the Elastic IP the NAT instance needs: %w", gw, err)
 		}
 	}
 	for _, association := range associations {
 		slog.Info("taking the nat address off the nat instance", "vpc", input.VpcId, "association", association)
 		_, err := client.DisassociateAddress(r.context, &ec2.DisassociateAddressInput{AssociationId: aws.String(association)})
 		if err != nil {
-			return fmt.Errorf("taking the Elastic IP off the NAT instance (%s), for the NAT gateway: %w", association, err)
+			return "", fmt.Errorf("taking the Elastic IP off the NAT instance (%s), for the NAT gateway: %w", association, err)
 		}
 	}
 
-	// A NAT gateway lets go of its address when it's deleted, about a minute later
-	deadline := time.Now().Add(10 * time.Minute)
+	// A NAT gateway lets go of its address when it's deleted, a few minutes later
+	deadline := time.Now().Add(natReleaseTimeout)
 	for {
 		addresses, err := r.addresses(client, input.AllocationIds)
 		if err != nil {
-			return err
+			return "", err
 		}
 		gateways, associations = natAddressesToRelease(input.NatType, addresses, holders)
 		if len(gateways) == 0 && len(associations) == 0 {
-			return nil
+			return "", nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the Elastic IPs of VPC %s are still held by its old NAT after 10 minutes", input.VpcId)
+			return "", fmt.Errorf("the Elastic IPs of VPC %s are still held by its old NAT after %v", input.VpcId, natReleaseTimeout)
 		}
 		select {
 		case <-r.context.Done():
-			return r.context.Err()
-		case <-time.After(5 * time.Second):
+			return "", r.context.Err()
+		case <-time.After(natReleasePoll):
 		}
 	}
+}
+
+// lookupWarning is what the user is told when the addresses or the VPC's NAT
+// can't be looked up, and so are left where they are
+func lookupWarning(input *NatAddressReleaseInputs, err error) string {
+	return fmt.Sprintf(
+		"Couldn't look up the NAT Elastic IPs of VPC %s with the stage's AWS credentials in %s, so they're left on the NAT that has them. "+
+			"If the VPC's `nat` is switching between \"managed\" and \"ec2\", the new NAT can't take them until the old one lets go. %v",
+		input.VpcId, input.Region, err,
+	)
 }
 
 func (r *NatAddressRelease) addresses(client *ec2.Client, allocationIds []string) ([]natAddress, error) {

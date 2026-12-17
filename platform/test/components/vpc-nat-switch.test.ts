@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as pulumi from "@pulumi/pulumi";
 
 // Suppress Pulumi "Trace events are unavailable" errors in test environment
@@ -7,17 +7,30 @@ process.on("unhandledRejection", (err: any) => {
   throw err;
 });
 
-// Pulumi serializes a dynamic resource's provider, which needs `node:trace_events`, and
-// vitest's worker threads don't have it. So the release is a plain resource here.
-vi.mock("../../src/components/aws/providers/nat-address-release", async () => {
-  const pulumi = await import("@pulumi/pulumi");
-  class NatAddressRelease extends pulumi.CustomResource {
-    constructor(name: string, args: any, opts?: pulumi.CustomResourceOptions) {
-      super("sst:aws:NatAddressRelease", name, args, opts);
-    }
-  }
-  return { NatAddressRelease };
+// What the hooks ask the CLI for, and what it answers
+const calls: { method: string; args: any }[] = [];
+let answer: any = {};
+vi.mock("../../src/components/rpc/rpc", async (importOriginal) => {
+  const actual: any = await importOriginal();
+  return {
+    rpc: {
+      ...actual.rpc,
+      call: async (method: string, args: any) => {
+        calls.push({ method, args });
+        return answer;
+      },
+    },
+  };
 });
+
+// The hooks are there under SST's CLI, which serves the release. Pulumi's
+// mock monitor can't register a hook, so here it takes them as registered.
+process.env.SST_SERVER = "http://localhost:13557";
+function acceptHooks() {
+  const monitor: any = (pulumi.runtime as any).getMonitor();
+  monitor.registerResourceHook = (_req: any, callback: any) =>
+    callback(null, {});
+}
 
 // @ts-ignore
 global.$app = { name: "app", stage: "test" };
@@ -49,6 +62,24 @@ function ofType(type: string, prefix: string) {
     .sort();
 }
 
+// Runs a resource's beforeCreate hooks as Pulumi would, right before it's
+// created, with the inputs it's created with
+async function beforeCreate(name: string) {
+  const hooks = options.get(name)?.hooks?.beforeCreate ?? [];
+  const resource = resources.get(name)!;
+  for (const hook of hooks) {
+    const fn = typeof hook === "function" ? hook : hook.callback;
+    await fn({
+      urn: `urn:${name}`,
+      id: "",
+      name,
+      type: resource.type,
+      newInputs: resource.inputs,
+    });
+  }
+  return hooks.length;
+}
+
 describe("Vpc nat switch", () => {
   let Vpc: typeof import("../../src/components/aws/vpc").Vpc;
 
@@ -76,6 +107,7 @@ describe("Vpc nat switch", () => {
       "stack",
       false,
     );
+    acceptHooks();
     await pulumi.runtime.runInPulumiStack(async () => {
       pulumi.runtime.registerStackTransformation((args) => {
         options.set(args.name, args.opts as pulumi.CustomResourceOptions);
@@ -86,48 +118,106 @@ describe("Vpc nat switch", () => {
     });
   });
 
-  // The NAT gateways take the addresses only after they're freed from the
-  // NAT instances a VPC switching from "ec2" had
-  it("creates the NAT gateways after the addresses are released", async () => {
+  beforeEach(() => {
+    calls.length = 0;
+    answer = {};
+  });
+
+  // Each NAT gateway takes its address only after it's freed from the NAT
+  // instance a VPC switching from "ec2" had
+  it("frees each NAT gateway's address right before the gateway is created", async () => {
     const vpc = new Vpc("Managed", { nat: "managed" });
     await resolveOutput(vpc.nodes.natGateways);
     await vi.waitFor(() =>
-      expect(resources.has("ManagedNatAddressRelease")).toBe(true),
+      expect(resources.has("ManagedNatGateway2")).toBe(true),
     );
 
-    expect(resources.get("ManagedNatAddressRelease")?.inputs).toMatchObject({
-      vpcId: "ManagedVpc_id",
-      allocationIds: ["ManagedElasticIp1_id", "ManagedElasticIp2_id"],
-      natType: "managed",
-      region: "us-east-2",
-    });
-    for (const gateway of ["ManagedNatGateway1", "ManagedNatGateway2"])
-      expect(namesOf(options.get(gateway)?.dependsOn as any)).toContain(
-        "ManagedNatAddressRelease",
-      );
+    for (const [i, gateway] of ["ManagedNatGateway1", "ManagedNatGateway2"].entries()) {
+      calls.length = 0;
+      expect(await beforeCreate(gateway)).toBe(1);
+      expect(calls).toEqual([
+        {
+          method: "Aws.NatAddressRelease.Release",
+          args: {
+            vpcId: "ManagedVpc_id",
+            allocationIds: [`ManagedElasticIp${i + 1}_id`],
+            natType: "managed",
+            region: "us-east-2",
+          },
+        },
+      ]);
+    }
   });
 
-  // The NAT instances take the addresses only after the NAT gateways a VPC
-  // switching from "managed" had are deleted
-  it("associates the addresses with the NAT instances after they're released", async () => {
+  // Each NAT instance takes its address after the private subnet in its AZ
+  // routes to it, and after the NAT gateway a VPC switching from "managed"
+  // had is deleted, which the hook does
+  it("associates each NAT instance's address after its AZ routes to it, and frees the address first", async () => {
     const vpc = new Vpc("Ec2", { nat: "ec2" });
     await resolveOutput(vpc.nodes.natInstances);
     await vi.waitFor(() =>
       expect(resources.has("Ec2NatInstanceEipAssociation2")).toBe(true),
     );
 
-    expect(resources.get("Ec2NatAddressRelease")?.inputs).toMatchObject({
-      vpcId: "Ec2Vpc_id",
-      allocationIds: ["Ec2ElasticIp1_id", "Ec2ElasticIp2_id"],
-      natType: "ec2",
-    });
-    for (const association of [
-      "Ec2NatInstanceEipAssociation1",
-      "Ec2NatInstanceEipAssociation2",
-    ])
-      expect(namesOf(options.get(association)?.dependsOn as any)).toContain(
-        "Ec2NatAddressRelease",
-      );
+    for (const i of [1, 2]) {
+      const association = `Ec2NatInstanceEipAssociation${i}`;
+      expect(namesOf(options.get(association)?.dependsOn as any)).toEqual([
+        `Ec2PrivateRouteTable${i}`,
+      ]);
+      expect(resources.get(association)?.inputs).toMatchObject({
+        instanceId: `Ec2NatInstance${i}_id`,
+        allocationId: `Ec2ElasticIp${i}_id`,
+      });
+
+      calls.length = 0;
+      expect(await beforeCreate(association)).toBe(1);
+      expect(calls).toEqual([
+        {
+          method: "Aws.NatAddressRelease.Release",
+          args: {
+            vpcId: "Ec2Vpc_id",
+            allocationIds: [`Ec2ElasticIp${i}_id`],
+            natType: "ec2",
+            region: "us-east-2",
+          },
+        },
+      ]);
+    }
+  });
+
+  // A hook adds nothing to the state but its name: an existing VPC that
+  // isn't switching has nothing to change on upgrade
+  it("adds no resource for the release", async () => {
+    const vpc = new Vpc("Nothing", { nat: "ec2" });
+    await resolveOutput(vpc.nodes.natInstances);
+    await vi.waitFor(() =>
+      expect(resources.has("NothingNatInstanceEipAssociation2")).toBe(true),
+    );
+
+    expect(
+      [...resources.values()].filter(
+        (r) =>
+          r.name.startsWith("Nothing") &&
+          (r.name.includes("Release") || r.type.startsWith("pulumi-nodejs:")),
+      ),
+    ).toEqual([]);
+  });
+
+  // When the release can't look the addresses up, the user is told why
+  it("shows the release's warning", async () => {
+    const vpc = new Vpc("Warns", { nat: "managed" });
+    await resolveOutput(vpc.nodes.natGateways);
+    await vi.waitFor(() =>
+      expect(resources.has("WarnsNatGateway1")).toBe(true),
+    );
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    answer = { warning: "Couldn't look up the NAT Elastic IPs" };
+    await beforeCreate("WarnsNatGateway1");
+    expect(warn).toHaveBeenCalledWith(
+      "Warns: Couldn't look up the NAT Elastic IPs",
+    );
+    warn.mockRestore();
   });
 
   // Both kinds use the same Elastic IPs, under the names they always had, so
@@ -151,21 +241,28 @@ describe("Vpc nat switch", () => {
     });
     await resolveOutput(vpc.nodes.natGateways);
     await vi.waitFor(() =>
-      expect(resources.has("OwnIpsNatAddressRelease")).toBe(true),
+      expect(resources.has("OwnIpsNatGateway2")).toBe(true),
     );
 
-    expect(
-      resources.get("OwnIpsNatAddressRelease")?.inputs.allocationIds,
-    ).toEqual(["eipalloc-own1", "eipalloc-own2"]);
+    await beforeCreate("OwnIpsNatGateway1");
+    await beforeCreate("OwnIpsNatGateway2");
+    expect(calls.map((c) => c.args.allocationIds)).toEqual([
+      ["eipalloc-own1"],
+      ["eipalloc-own2"],
+    ]);
     // Read by their IDs, not created
     expect(resources.get("OwnIpsElasticIp1")?.id).toBe("eipalloc-own1");
     expect(resources.get("OwnIpsElasticIp2")?.id).toBe("eipalloc-own2");
   });
 
-  it("makes no release without a NAT", async () => {
+  it("has no hooks without a NAT", async () => {
     const vpc = new Vpc("NoNat");
     await resolveOutput(vpc.nodes.privateSubnets);
 
-    expect(resources.has("NoNatNatAddressRelease")).toBe(false);
+    expect(
+      [...options.entries()].filter(
+        ([name, opts]) => name.startsWith("NoNat") && opts.hooks,
+      ),
+    ).toEqual([]);
   });
 });
