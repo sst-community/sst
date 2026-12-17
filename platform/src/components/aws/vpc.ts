@@ -84,7 +84,7 @@ export interface VpcArgs {
    * You can switch an existing VPC between `"managed"` and `"ec2"`. It keeps its Elastic IPs,
    * so its NAT's public addresses stay the same. While it switches, which takes a few
    * minutes, traffic from the private subnets can leave from another address. A switch to
-   * `"ec2"` also cuts it off for about half a minute, while the NAT instance starts.
+   * `"ec2"` can also cut it off for up to about 15 seconds, while the NAT instance starts.
    *
    * If a switch fails, run `sst refresh` before you deploy again or switch back. The old NAT
    * may have given up its Elastic IPs already, and the refresh brings the state up to date.
@@ -1052,13 +1052,13 @@ export class Vpc extends Component implements Link.Linkable {
     // same Elastic IPs. AWS doesn't give an address to one while the other
     // holds it, and Pulumi deletes the old NAT only at the end of the deploy.
     // So right before a NAT gateway, or a NAT instance's Elastic IP
-    // association, is created, this hook frees its address from the other
+    // association, is created, these hooks free its address from the other
     // kind (pkg/server/resource/aws-nat-address-release.go). A hook runs only
     // when the resource is created, after what it depends on, and never on
     // `sst diff`, and it adds no resource: a VPC that isn't switching has
     // nothing to change. It's there only under SST's CLI, which serves the
     // release; Pulumi's test mocks can't register a hook.
-    function releaseNatAddress(
+    function natAddressReleaseHooks(
       type: "managed" | "ec2",
     ): ResourceHookBinding | undefined {
       if (!process.env.SST_SERVER) return undefined;
@@ -1089,7 +1089,7 @@ export class Vpc extends Component implements Link.Linkable {
         ([nat, subnets, elasticIps]) => {
           if (nat?.type !== "managed") return [];
 
-          const release = releaseNatAddress("managed");
+          const hooks = natAddressReleaseHooks("managed");
 
           return subnets.map(
             (subnet, i) =>
@@ -1101,7 +1101,7 @@ export class Vpc extends Component implements Link.Linkable {
                     subnetId: subnet.id,
                     allocationId: elasticIps[i]?.id ?? nat.ip![i],
                   },
-                  { parent: self, hooks: release },
+                  { parent: self, hooks },
                 ),
               ),
           );
@@ -1246,7 +1246,7 @@ export class Vpc extends Component implements Link.Linkable {
         ([nat, natInstances, elasticIps, privateRouteTables]) => {
           if (nat?.type !== "ec2") return;
 
-          const release = releaseNatAddress("ec2");
+          const hooks = natAddressReleaseHooks("ec2");
 
           natInstances.forEach(
             (instance, i) =>
@@ -1260,7 +1260,7 @@ export class Vpc extends Component implements Link.Linkable {
                   parent: self,
                   aliases: [{ parent: rootStackResource }],
                   dependsOn: [privateRouteTables[i]],
-                  hooks: release,
+                  hooks,
                 },
               ),
           );
