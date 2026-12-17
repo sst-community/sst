@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/rpc"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/sst/sst/v3/pkg/bus"
 	"github.com/sst/sst/v3/pkg/move"
 	"github.com/sst/sst/v3/pkg/project/provider"
@@ -14,6 +15,16 @@ import (
 // platform's contract has them
 func (p *Project) RegisterRPC(ctx context.Context, server *rpc.Server) {
 	p.speaks().RegisterRPC(ctx, p, server)
+}
+
+// awsConfig is the stage's AWS setup, for what the CLI calls AWS for on the
+// program's behalf, as SST 4's contract gives it (pkg/sst4)
+func (p *Project) awsConfig() (aws.Config, error) {
+	unknown, ok := p.Provider("aws")
+	if !ok {
+		return aws.Config{}, fmt.Errorf("aws provider not found")
+	}
+	return unknown.(*provider.AwsProvider).Config(), nil
 }
 
 // awsContract is the program contract's calls about AWS, as

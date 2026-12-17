@@ -7,6 +7,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
 	"github.com/sst/sst/v3/internal/util"
 	"github.com/sst/sst/v3/pkg/project/provider"
+	"github.com/sst/sst/v3/pkg/server/resource"
 )
 
 // programContract is SST 5's program contract, version 1: the core gives the
@@ -44,11 +45,16 @@ func (programContract) Define(p *Project, input *StackInput, state StageState) (
 }
 
 // RegisterRPC registers the program contract's calls only an SST app's
-// program makes: Provider.Aws, for SST's bootstrap in a region, and Move,
-// while a stage moves to new components.
+// program makes: Provider.Aws, for SST's bootstrap in a region, Move, while a
+// stage moves to new components, and Aws.NatAddressRelease, which the Vpc's
+// hooks call to free its NAT Elastic IPs when its `nat` switches, as SST 4's
+// contract serves it.
 func (programContract) RegisterRPC(ctx context.Context, p *Project, server *rpc.Server) {
 	server.RegisterName("Provider.Aws", &awsContract{project: p})
 	server.RegisterName("Move", &moveContract{})
+	server.RegisterName("Aws.NatAddressRelease", &resource.NatAddressRelease{
+		AwsResource: resource.NewAwsResource(ctx, p.awsConfig),
+	})
 }
 
 func (programContract) HoldsProviderMajors() bool { return true }
