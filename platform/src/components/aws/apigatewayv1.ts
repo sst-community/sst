@@ -676,6 +676,14 @@ export interface ApiGatewayV1RouteArgs {
    * parent's path, and a `parent` at a path that one of its routes creates, whichever
    * route is declared first. A parent at `/`, the API's root, is always allowed.
    *
+   * :::caution
+   * Don't move this component's own routes under a `parent`. If no route of this
+   * component creates that path anymore, the component deletes the resource it created
+   * there, and API Gateway deletes the resources and methods below it too. The stage
+   * keeps serving its current deployment, so the routes stop answering only after the
+   * next one. `parent` is for resources that another app owns.
+   * :::
+   *
    * :::note
    * The component has to be on the REST API that contains the parent. Import that API
    * with `transform.api`, as in the example. This app then creates its own deployment and
