@@ -2,6 +2,14 @@
 
 The log, newest first. The plan is [plan.md](plan.md).
 
+## 2026-12-17: `main` merged into `v5`, with #422, #440 and #444, and #422 ported
+
+- **`main` merged into `v5`** (`17b511c59`, pushed), with Pulumi's plugins in the user's cache folder (#440), the Router's KeyValueStore writers taking turns with at most 12 attempts (#444), and the engine's half of #422, the NAT switch between managed and ec2: `Aws.NatAddressRelease`, which a NAT's hooks call. It conflicted only in `vpc.ts`, where it keeps SST 5's, and leaves out main's test of SST 4's.
+- **A gap in the engine, fixed on `main`** (`ee230c70a`, merged as `a5b27f6e2`): `Aws.NatAddressRelease` was served only to SST 4's contract, so a hook in SST 5's `Vpc` would have failed every NAT's create. The program contract serves it now, with the stage's AWS setup, and a test checks what each contract serves.
+- **Ported to SST 5's `Vpc`** (`44a612f6f`): each NAT Gateway and each NAT instance's Elastic IP association has a `beforeCreate` hook that frees its address from the other kind of NAT, and the association waits for its AZ's private route table, so a gateway is deleted only once the instance exists and nothing routes to it. The hooks are set only under SST's CLI and not under the mock, so a program Pulumi runs on its own has none and stays ejectable. Unlike main, an allocation ID given as a secret is released too. SST 4's frozen `Vpc` takes main's change.
+- **Left:** ejecting an SST app (#438, not merged) refuses a resource with hooks (`pkg/eject/generate.go`), so it would refuse a `Vpc` with a NAT deployed by SST's CLI until `pkg/eject` skips SST's own hooks: a change for `main`. A `transform` function that assigns `opts.hooks` or `opts.dependsOn` replaces SST's, as on SST 4.
+- **Checked:** `tsc`, the platform suite (134 files, 4,675 tests), the API reports, and the Go tests of `pkg/project`, `pkg/sst4` and `pkg/server`. The new test runs each hook as Pulumi would; 6 of its 9 cases fail on the `Vpc` before the port. No lab run.
+
 ## 2026-12-16, later: `main` merged into `v5` again, with #423 and #431
 
 - **`main` merged into `v5`**, up to `3119124e4`, with no conflicts: the journaling backend's lines and errors in the UI with `SST_PULUMI_JOURNALING_LOGS` (#423), and `sst dev` building and deploying once a second with no changes has passed, publishing anyway after ten windows of changes that don't stop, with `SST_WATCHER_DEBOUNCE` to set the wait (#431). Both are the engine's, so nothing needs porting; #431's `watch` docs in `platform/src/config.ts` apply to SST 5 as written. Every file of the engine is the same on both lines again.
