@@ -2,6 +2,8 @@ import {
   ComponentResourceOptions,
   Input,
   Output,
+  type ResourceHookArgs,
+  type ResourceHookBinding,
   all,
   interpolate,
   output,
@@ -11,6 +13,7 @@ import {
   ec2,
   getAvailabilityZonesOutput,
   getPartitionOutput,
+  getRegionOutput,
   iam,
   route53,
   servicediscovery,
@@ -25,8 +28,9 @@ import {
   optional,
 } from "../parts-component";
 import { notAnExistingPart, plain, usedAsItIs, getArgs } from "../args";
-import { context } from "../contract";
+import { context, underCore } from "../contract";
 import { VisibleError } from "../error";
+import { rpc } from "../rpc/rpc";
 import { firstVersion } from "../sst4";
 
 const parts = {
@@ -196,6 +200,14 @@ export interface VpcArgs extends ComponentArgs<typeof parts> {
    *
    * NAT EC2 instances are much cheaper than NAT Gateways, the `t4g.nano` instance type is around
    * $3 per month. But you'll need to scale it up manually if you need more bandwidth.
+   *
+   * You can switch an existing VPC between `"managed"` and `"ec2"`. It keeps its Elastic IPs,
+   * so its NAT's public addresses stay the same. While it switches, which takes a few
+   * minutes, traffic from the private subnets can leave from another address. A switch to
+   * `"ec2"` can also cut it off for up to about 15 seconds, while the NAT instance starts.
+   *
+   * If a switch fails, run `sst refresh` before you deploy again or switch back. The old NAT
+   * may have given up its Elastic IPs already, and the refresh brings the state up to date.
    *
    * Which NAT it is, and how many Elastic IPs are given, decide what's created, so `nat`,
    * `nat.type`, `nat.ec2` and the list in `nat.ip` are plain values. The Elastic IP
@@ -634,18 +646,26 @@ export class Vpc extends component("sst:aws:Vpc", parts) {
         )
       : [];
 
+    const releaseHooks = nat ? natAddressReleaseHooks(nat.type) : undefined;
+
     const natGateways =
       nat?.type === "managed"
         ? ids.map((id, i) =>
-            this.part("natGateway", id, {
-              subnetId: publicSubnets[i].id,
-              allocationId: elasticIps[i].id,
-            }),
+            this.part(
+              "natGateway",
+              id,
+              {
+                subnetId: publicSubnets[i].id,
+                allocationId: elasticIps[i].id,
+              },
+              { hooks: releaseHooks },
+            ),
           )
         : [];
 
     const natInstances = nat?.type === "ec2" ? natInstancesOf(nat.ec2) : [];
 
+    const privateRouteTables: ec2.RouteTable[] = [];
     const privateSubnets = zones.map((zone, i) => {
       const subnet = this.part("privateSubnet", ids[i], {
         vpcId: vpc.id,
@@ -672,8 +692,25 @@ export class Vpc extends component("sst:aws:Vpc", parts) {
         subnetId: subnet.id,
         routeTableId: routeTable.id,
       });
+      privateRouteTables.push(routeTable);
       return subnet;
     });
+
+    // Each NAT instance takes its Elastic IP once the private subnet in its AZ
+    // routes to it, so a switch from "managed" deletes a NAT Gateway (in the
+    // hook) only after nothing routes to it, and only once the instance that
+    // takes its place exists
+    natInstances.forEach((instance, i) =>
+      this.part(
+        "natInstanceEipAssociation",
+        ids[i],
+        {
+          instanceId: instance.id,
+          allocationId: elasticIps[i].id,
+        },
+        { dependsOn: [privateRouteTables[i]], hooks: releaseHooks },
+      ),
+    );
 
     // With NAT instances, the first is the bastion
     const bastionInstance = !bastion
@@ -770,6 +807,47 @@ export class Vpc extends component("sst:aws:Vpc", parts) {
       return { instanceProfile: bastion.instanceProfile };
     }
 
+    // When `nat` switches between "managed" and "ec2", the new NAT takes the
+    // same Elastic IPs. AWS doesn't give an address to one while the other
+    // holds it, and Pulumi deletes the old NAT only at the end of the deploy.
+    // So right before a NAT Gateway, or a NAT instance's Elastic IP
+    // association, is created, this hook frees its address from the other
+    // kind, over the CLI's RPC (pkg/server/resource/aws-nat-address-release.go).
+    // A hook runs only when the resource is created, after what it depends
+    // on, and never on `sst diff`, and it adds no resource: a VPC that isn't
+    // switching has nothing to change. It's there only under SST's CLI, which
+    // serves the release: not under `sst/testing`'s mock, whose engine can't
+    // register a hook, and not in a program Pulumi runs on its own, which has
+    // no CLI to call, and whose stacks `sst eject` refuses to write with a
+    // hook in their state.
+    function natAddressReleaseHooks(
+      type: "managed" | "ec2",
+    ): ResourceHookBinding | undefined {
+      if (!underCore() || context().mock) return undefined;
+      const region = getRegionOutput(undefined, { parent: self }).region;
+      const release = async ({ newInputs }: ResourceHookArgs) => {
+        // A secret is given to the hook as an output
+        const allocationId = await valueOf(newInputs?.allocationId);
+        if (typeof allocationId !== "string") return;
+        const result = await rpc.call<{ warning?: string }>(
+          "Aws.NatAddressRelease.Release",
+          {
+            vpcId: await valueOf(vpc.id),
+            allocationIds: [allocationId],
+            natType: type,
+            region: await valueOf(region),
+          },
+        );
+        if (result?.warning) console.warn(`${name}: ${result.warning}`);
+      };
+      return { beforeCreate: [release] };
+    }
+
+    function valueOf<T>(value: T | Output<T>): Promise<T> {
+      if (!Output.isInstance(value)) return Promise.resolve(value as T);
+      return new Promise<T>((resolve) => (value as Output<T>).apply(resolve));
+    }
+
     // The key `sst tunnel` connects with, kept in SSM for a stage that
     // references this VPC
     function keyOf() {
@@ -844,10 +922,6 @@ export class Vpc extends component("sst:aws:Vpc", parts) {
             // What `get` finds the bastion by
             ...(bastion && i === 0 ? { "sst:is-bastion": "true" } : {}),
           },
-        });
-        self.part("natInstanceEipAssociation", id, {
-          instanceId: instance.id,
-          allocationId: elasticIps[i].id,
         });
         return instance;
       });
