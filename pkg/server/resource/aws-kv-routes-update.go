@@ -196,7 +196,7 @@ func (r *KvRoutesUpdate) change(client *cloudfrontkeyvaluestore.Client, store, k
 func (r *KvRoutesUpdate) changedSince(client *cloudfrontkeyvaluestore.Client, store, etag string, err error) error {
 	newEtag, etagErr := r.getEtag(client, store)
 	if etagErr == nil && newEtag != etag {
-		return fmt.Errorf("%w: %v", errKvStoreChanged, err)
+		return fmt.Errorf("%w: %w", errKvStoreChanged, err)
 	}
 	return err
 }

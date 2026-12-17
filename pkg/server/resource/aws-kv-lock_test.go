@@ -256,10 +256,11 @@ func TestKvLockNotHeldDuringBackoff(t *testing.T) {
 	backoff := kvBackoff
 	t.Cleanup(func() { kvBackoff = backoff })
 	waited := 0
+	var during error
 	kvBackoff = func(int) time.Duration {
 		waited++
 		var out CreateResult[KvRoutesUpdateOutputs]
-		require.NoError(t, r.Create(&KvRoutesUpdateInputs{Store: testStore, Namespace: "ns", Key: "routes", Entry: "/during"}, &out))
+		during = r.Create(&KvRoutesUpdateInputs{Store: testStore, Namespace: "ns", Key: "routes", Entry: "/during"}, &out)
 		return 0
 	}
 	done := make(chan error, 1)
@@ -274,6 +275,7 @@ func TestKvLockNotHeldDuringBackoff(t *testing.T) {
 		t.Fatal("the write waited for the lock it held itself")
 	}
 	require.Equal(t, 1, waited)
+	require.NoError(t, during)
 	require.Equal(t, []string{"/during", "/a"}, f.routes(t, "ns:routes"))
 }
 

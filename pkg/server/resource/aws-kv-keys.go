@@ -134,6 +134,10 @@ func (r *KvKeys) upload(client *cloudfrontkeyvaluestore.Client, store string, na
 	return r.updateKeys(client, store, putItems, nil)
 }
 
+// purge deletes the keys under namespace that aren't in entries. The listing
+// runs without the store's lock: only this resource writes keys under its
+// namespace, so no other writer of the process can add one in between. The
+// deletes are written with the lock held (see updateKeys).
 func (r *KvKeys) purge(client *cloudfrontkeyvaluestore.Client, store string, namespace string, entries map[string]string) error {
 	// Collect all keys under the namespace that are not in entries
 	var keysToDelete []string
