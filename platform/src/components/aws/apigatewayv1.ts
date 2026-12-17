@@ -656,10 +656,37 @@ export interface ApiGatewayV1RouteArgs {
   };
 
   /**
-   * An existing parent resource for the route.
+   * An existing API Gateway resource to add the route under. This is a path in the
+   * REST API, not a Pulumi parent.
    *
-   * By default, the route is added to the root path, but if you want to add the route to an
-   * existing path you can pass in the parent resource here.
+   * By default, the route's path starts at the root of the API and the component creates
+   * a resource for each segment. With `parent`, the route's path is relative to the
+   * parent's path, and the component creates only the segments below it. Use this when
+   * the parent resource exists in the API but isn't created by this component, for
+   * example because another app created it.
+   *
+   * The parent's `path` is needed when the config runs, so look it up with
+   * `aws.apigateway.getResource`.
+   *
+   * A route is named by its full path. `GET /hello` under `/svc` is the same route as
+   * `GET /svc/hello`, so declaring an existing route this way doesn't replace it.
+   *
+   * :::caution
+   * Don't use a resource that this component creates as the `parent`. If no other route
+   * of this API needs that resource anymore, the component deletes it.
+   * :::
+   *
+   * @example
+   * Add `GET /svc/items` under the existing `/svc` resource.
+   *
+   * ```js title="sst.config.ts"
+   * const svc = await aws.apigateway.getResource({
+   *   restApiId: "abc123",
+   *   path: "/svc"
+   * });
+   *
+   * api.route("GET /items", "src/items.handler", { parent: svc });
+   * ```
    */
   parent?: apigateway.GetResourceResult;
 }
