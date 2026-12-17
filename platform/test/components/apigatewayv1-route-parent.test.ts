@@ -1,5 +1,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import * as pulumi from "@pulumi/pulumi";
+import type { apigateway } from "@pulumi/aws";
+import type { ApiGatewayV1RouteArgs } from "../../src/components/aws/apigatewayv1";
 
 // @ts-ignore
 global.$app = { name: "app", stage: "test" };
@@ -40,10 +42,13 @@ const svc = {
   parentId: "root",
   pathPart: "svc",
   restApiId: "api",
+  region: "us-east-1",
 };
 
 let ApiGatewayV1: any;
+let VisibleError: any;
 beforeAll(async () => {
+  VisibleError = (await import("../../src/components/error")).VisibleError;
   ApiGatewayV1 = (await import("../../src/components/aws/apigatewayv1"))
     .ApiGatewayV1;
 });
@@ -168,5 +173,126 @@ describe("ApiGatewayV1 route parent", () => {
       ].sort(),
     );
     expect(await value(routes[0].nodes.method.resourceId)).toBe("root");
+  });
+
+  it("accepts a plain `{ id, path }` and a `getResource` result", async () => {
+    // Type checks: `bun run typecheck` compiles this file.
+    const result: apigateway.GetResourceResult = svc;
+    const fromLookup: ApiGatewayV1RouteArgs["parent"] = result;
+    const byHand: ApiGatewayV1RouteArgs["parent"] = {
+      id: pulumi.output("svc-id"),
+      path: "/svc",
+    };
+    const outputPath: ApiGatewayV1RouteArgs["parent"] = {
+      id: "svc-id",
+      // @ts-expect-error The path names the resources, so it can't be an output.
+      path: pulumi.output("/svc"),
+    };
+    void outputPath;
+
+    const api = new ApiGatewayV1("ParentPlain");
+    const routes = [
+      api.route("GET /a", arn, { parent: fromLookup }),
+      api.route("GET /b", arn, { parent: byHand }),
+    ];
+    await settle(routes);
+    expect(byPart("ParentPlain", "a").inputs.parentId).toBe("svc-id");
+    expect(byPart("ParentPlain", "b").inputs.parentId).toBe("svc-id");
+  });
+});
+
+describe("ApiGatewayV1 route parent mixed with the component's own paths", () => {
+  // Returns the error that declaring the routes in this order gives, or undefined.
+  function declare(prefix: string, routes: [string, any?][]) {
+    const api = new ApiGatewayV1(prefix);
+    try {
+      for (const [route, args] of routes) api.route(route, arn, args);
+    } catch (e: any) {
+      return e;
+    }
+  }
+  const both = (routes: [string, any?][]) => {
+    const first = declare("MixA", routes);
+    const second = declare("MixB", [...routes].reverse());
+    expect(first).toBeInstanceOf(VisibleError);
+    expect(second).toBeInstanceOf(VisibleError);
+    expect(first.message.replace("MixA", "")).toBe(
+      second.message.replace("MixB", ""),
+    );
+    return first.message.replace("MixA", "Api") as string;
+  };
+
+  it("refuses a route on the parent's path without `parent`, in either order", () => {
+    const message = both([["GET /hello", { parent: svc }], ["GET /svc"]]);
+    expect(message).toBe(
+      [
+        `Routes "GET /svc" and "GET /hello" with \`parent\` "/svc" in the "Api" API both use the path "/svc".`,
+        `"GET /svc" makes this component create a resource at "/svc", and "GET /hello" with \`parent\` "/svc" uses an existing resource there as its \`parent\`. A path can be one or the other, not both.`,
+        `- If this component creates "/svc", declare "GET /hello" as "GET /svc/hello", without \`parent\`.`,
+        `- If "/svc" is an existing resource, for example from another app, declare "GET /svc" as "GET /", with \`parent\` "/svc".`,
+      ].join("\n"),
+    );
+  });
+
+  it("refuses a route without `parent` whose path goes through the parent", () => {
+    const message = both([["GET /svc/x/y"], ["GET /", { parent: svc }]]);
+    expect(message).toContain(
+      `Routes "GET /svc/x/y" and "GET /" with \`parent\` "/svc" in the "Api" API both use the path "/svc".`,
+    );
+    expect(message).toContain(`declare "GET /svc/x/y" as "GET /x/y", with`);
+  });
+
+  it("refuses a parent at a path that the component creates", () => {
+    const parent = { id: "inner-id", path: "/svc/inner" };
+    const message = both([["GET /svc/inner/x"], ["POST /", { parent }]]);
+    expect(message).toContain(`both use the path "/svc/inner"`);
+    // also when the path is created under another parent
+    const nested = both([
+      ["GET /inner/x", { parent: svc }],
+      ["POST /", { parent }],
+    ]);
+    expect(nested).toContain(
+      `"GET /inner/x" with \`parent\` "/svc" makes this component create a resource at "/svc/inner"`,
+    );
+  });
+
+  it("refuses the mix for `routeIntegration` too", () => {
+    const api = new ApiGatewayV1("MixIntegration");
+    api.route("GET /svc", arn);
+    expect(() =>
+      api.routeIntegration(
+        "POST /run",
+        { type: "mock", requestTemplates: { "application/json": "{}" } },
+        { parent: svc },
+      ),
+    ).toThrow(/both use the path "\/svc"/);
+  });
+
+  it("allows parents and the component's own paths that don't overlap", async () => {
+    const api = new ApiGatewayV1("MixApart");
+    const routes = [
+      api.route("GET /hello", arn, { parent: svc }),
+      api.route("GET /", arn, { parent: svc }),
+      api.route("GET /svcx", arn),
+      api.route("GET /items/{id}", arn),
+      api.route("GET /", arn),
+      api.route("GET /root-child", arn, {
+        parent: { id: "root", path: "/" },
+      }),
+    ];
+    await settle(routes);
+    expect(
+      apiResources("MixApart")
+        .map((r) => r.inputs.pathPart)
+        .sort(),
+    ).toEqual(["hello", "items", "root-child", "svcx", "{id}"]);
+    expect(byPart("MixApart", "hello").inputs.parentId).toBe("svc-id");
+  });
+
+  it("refuses a parent path that doesn't start with a slash", () => {
+    const api = new ApiGatewayV1("ParentNoSlash");
+    expect(() =>
+      api.route("GET /a", arn, { parent: { id: "svc-id", path: "svc" } }),
+    ).toThrow(/The parent's path must start with "\/"/);
   });
 });

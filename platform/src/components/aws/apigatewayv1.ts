@@ -662,33 +662,77 @@ export interface ApiGatewayV1RouteArgs {
    * By default, the route's path starts at the root of the API and the component creates
    * a resource for each segment. With `parent`, the route's path is relative to the
    * parent's path, and the component creates only the segments below it. Use this when
-   * the parent resource exists in the API but isn't created by this component, for
-   * example because another app created it.
+   * another app owns the REST API and the resource, and this app adds its own routes
+   * under it.
    *
-   * The parent's `path` is needed when the config runs, so look it up with
-   * `aws.apigateway.getResource`.
+   * The parent's `path` is needed when the config runs, so it's a plain string. Look the
+   * resource up with `aws.apigateway.getResource`, or pass its `id` and `path` yourself.
    *
-   * A route is named by its full path. `GET /hello` under `/svc` is the same route as
-   * `GET /svc/hello`, so declaring an existing route this way doesn't replace it.
+   * A route is named by its full path: `GET /hello` under `/svc` gets the same name as
+   * `GET /svc/hello`.
+   *
+   * A path in the API is either a `parent` or a resource this component creates, not
+   * both. The component refuses a route without `parent` whose path goes through a
+   * parent's path, and a `parent` at a path that one of its routes creates, whichever
+   * route is declared first. A parent at `/`, the API's root, is always allowed.
+   *
+   * :::note
+   * The component has to be on the REST API that contains the parent. Import that API
+   * with `transform.api`, as in the example. This app then creates its own deployment and
+   * stage on it, named after its stage, so it needs a stage name that the other app
+   * doesn't use, or a different `stageName` through `transform.stage`.
+   * :::
    *
    * :::caution
-   * Don't use a resource that this component creates as the `parent`. If no other route
-   * of this API needs that resource anymore, the component deletes it.
+   * A route at `/` with a `parent`, like `POST /`, puts its method on the parent
+   * resource itself, and with CORS on, the component also adds an `OPTIONS` method
+   * there. If the other app already has an `OPTIONS` method on that resource, which it
+   * does when it has a route there with CORS on, the deploy fails with a
+   * `ConflictException`. Set `cors: false` on this component in that case.
    * :::
    *
    * @example
-   * Add `GET /svc/items` under the existing `/svc` resource.
+   * Add `GET /svc/items` to a REST API that another app created, under its `/svc`
+   * resource.
    *
    * ```js title="sst.config.ts"
-   * const svc = await aws.apigateway.getResource({
-   *   restApiId: "abc123",
-   *   path: "/svc"
+   * const restApiId = "abc123";
+   * const svc = await aws.apigateway.getResource({ restApiId, path: "/svc" });
+   *
+   * const api = new sst.aws.ApiGatewayV1("MyApi", {
+   *   transform: {
+   *     api: (args, opts) => {
+   *       // The REST API's name, so the import matches it.
+   *       args.name = "other-app-api";
+   *       opts.import = restApiId;
+   *       // Keep the other app's API when this app runs `sst remove`.
+   *       opts.retainOnDelete = true;
+   *     }
+   *   }
    * });
    *
    * api.route("GET /items", "src/items.handler", { parent: svc });
+   * api.deploy();
+   * ```
+   *
+   * Or pass the resource's `id` and `path` yourself.
+   *
+   * ```js
+   * {
+   *   parent: { id: "a1b2c3", path: "/svc" }
+   * }
    * ```
    */
-  parent?: apigateway.GetResourceResult;
+  parent?: {
+    /**
+     * The ID of the API Gateway resource.
+     */
+    id: Input<string>;
+    /**
+     * The resource's full path in the REST API, like `/svc`.
+     */
+    path: string;
+  };
 }
 
 export interface ApiGatewayV1IntegrationArgs {
@@ -808,6 +852,11 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
   private apiMapping?: Output<apigateway.BasePathMapping>;
   private region: Output<string>;
   private resources: Record<string, Output<string>> = {};
+  // The paths that this component creates a resource for, and the paths of the existing
+  // resources that routes use as their `parent`, each with the first route that needs
+  // it. A path can't be in both: see `claimPaths`.
+  private ownPaths: Record<string, RoutePath> = {};
+  private parentPaths: Record<string, RoutePath> = {};
   private routes: (ApiGatewayV1LambdaRoute | ApiGatewayV1IntegrationRoute)[] =
     [];
   private stage?: apigateway.Stage;
@@ -1054,7 +1103,7 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
     args: ApiGatewayV1RouteArgs = {},
   ) {
     const { method, path, pathWithParent } = this.parseRoute(route, args);
-    this.createResource(path, args);
+    this.createResource(route, path, args);
 
     const transformed = transform(
       this.constructorArgs.transform?.route?.args,
@@ -1126,7 +1175,7 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
     args: ApiGatewayV1RouteArgs = {},
   ) {
     const { method, path, pathWithParent } = this.parseRoute(route, args);
-    this.createResource(path, args);
+    this.createResource(route, path, args);
 
     const transformed = transform(
       this.constructorArgs.transform?.route?.args,
@@ -1193,8 +1242,60 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
   }
 
   private parentPrefix(args: ApiGatewayV1RouteArgs) {
+    if (!args.parent) return "";
+    if (!args.parent.path.startsWith("/"))
+      throw new VisibleError(
+        `Invalid parent path ${args.parent.path} in the "${this.constructorName}" API. The parent's path must start with "/".`,
+      );
     // The root resource's path is `/`, which adds nothing to the route's path.
-    return (args.parent?.path ?? "").replace(/\/+$/, "");
+    return args.parent.path.replace(/\/+$/, "");
+  }
+
+  private claimPaths(route: string, path: string, args: ApiGatewayV1RouteArgs) {
+    // A path is either an existing resource that routes use as their `parent`, or a
+    // resource that this component creates. If both, the first route declared would
+    // decide which: the component would either never create its own resource there, and
+    // delete it from an app that had deployed it, or ignore the parent's id. So the mix
+    // is refused, the same way in either order.
+    const prefix = this.parentPrefix(args);
+    const method = route.split(" ")[0].toUpperCase();
+    const full = prefix && path === "/" ? prefix : prefix + path;
+    const self: RoutePath = {
+      route,
+      method,
+      full,
+      parent: prefix || undefined,
+    };
+    const parts = path === "/" ? [] : path.replace(/^\//, "").split("/");
+    const created = parts.map(
+      (_, i) => prefix + "/" + parts.slice(0, i + 1).join("/"),
+    );
+
+    if (prefix && this.ownPaths[prefix])
+      throw this.mixedPathError(prefix, this.ownPaths[prefix], self);
+    for (const subPath of created)
+      if (this.parentPaths[subPath])
+        throw this.mixedPathError(subPath, self, this.parentPaths[subPath]);
+
+    if (prefix) this.parentPaths[prefix] ??= self;
+    for (const subPath of created) this.ownPaths[subPath] ??= self;
+  }
+
+  private mixedPathError(path: string, own: RoutePath, parented: RoutePath) {
+    const name = (r: RoutePath) =>
+      r.parent ? `"${r.route}" with \`parent\` "${r.parent}"` : `"${r.route}"`;
+    const a = name(own);
+    const b = name(parented);
+    const withoutParent = `"${parented.method} ${parented.full}"`;
+    const underParent = `"${own.method} ${own.full.slice(path.length) || "/"}"`;
+    return new VisibleError(
+      [
+        `Routes ${a} and ${b} in the "${this.constructorName}" API both use the path "${path}".`,
+        `${a} makes this component create a resource at "${path}", and ${b} uses an existing resource there as its \`parent\`. A path can be one or the other, not both.`,
+        `- If this component creates "${path}", declare "${parented.route}" as ${withoutParent}, without \`parent\`.`,
+        `- If "${path}" is an existing resource, for example from another app, declare "${own.route}" as ${underParent}, with \`parent\` "${path}".`,
+      ].join("\n"),
+    );
   }
 
   private buildRouteId(method: string, path: string, name?: string) {
@@ -1206,7 +1307,13 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
     return `${this.constructorName}Route${suffix}`;
   }
 
-  private createResource(path: string, args: ApiGatewayV1RouteArgs = {}) {
+  private createResource(
+    route: string,
+    path: string,
+    args: ApiGatewayV1RouteArgs = {},
+  ) {
+    this.claimPaths(route, path, args);
+
     // A `parent` is an existing resource that this component doesn't create. The
     // route's resources are created under it, keyed by their full path.
     const prefix = this.parentPrefix(args);
@@ -1778,5 +1885,15 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
 }
 
 const __pulumiType = "sst:aws:ApiGatewayV1";
+
 // @ts-expect-error
 ApiGatewayV1.__pulumiType = __pulumiType;
+
+// A route as `claimPaths` records it: its method, its full path in the API, and the
+// path of its `parent`, if it has one.
+interface RoutePath {
+  route: string;
+  method: string;
+  full: string;
+  parent?: string;
+}
