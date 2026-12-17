@@ -175,7 +175,7 @@ func TestProgramEnv(t *testing.T) {
 		"PULUMI_BACKEND_URL":            "file://" + filepath.ToSlash(filepath.Join("work", "pulumi", "id")),
 		"PULUMI_DEBUG_COMMANDS":         "true",
 		"PULUMI_IGNORE_AMBIENT_PLUGINS": "true",
-		"PULUMI_HOME":                   global.ConfigDir(),
+		"PULUMI_HOME":                   pulumiHomeWant(t),
 		"NODE_OPTIONS":                  "--max-old-space-size=4096 --enable-source-maps --no-deprecation --no-warnings",
 		// the RPC the program calls back into
 		"SST_SERVER": "http://127.0.0.1:50123/token",

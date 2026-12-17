@@ -91,7 +91,7 @@ func (p plugin) installed(home string) bool {
 // installed, offline say, is left: the program may not use it, and if it
 // does, Pulumi says which one is missing and how to install it.
 func (p *Project) installPlugins(ctx context.Context, pulumiPath string) {
-	home := global.ConfigDir()
+	home := global.CacheDir()
 	for _, plugin := range pluginsIn(filepath.Join(p.PathPlatformDir(), "node_modules")) {
 		if plugin.installed(home) {
 			continue
