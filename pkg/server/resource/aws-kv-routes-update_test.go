@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -30,6 +31,15 @@ type fakeKvStore struct {
 	// its keys as usual.
 	fail     map[string]fakeErr
 	listFail map[string]fakeErr
+	// strict makes UpdateKeys check If-Match against the current ETag, as AWS
+	// does, and answer a stale one with "Pre-Condition failed"
+	strict bool
+	// before runs before each call is answered, with the call's name, outside
+	// the fake's lock, as a slow network or another writer would
+	before func(call string)
+	// calls counts the calls answered, by name
+	calls map[string]int
+	mu    sync.Mutex
 }
 
 type fakeErr struct {
@@ -50,7 +60,6 @@ func (f *fakeKvStore) RoundTrip(req *http.Request) (*http.Response, error) {
 			Request:    req,
 		}, nil
 	}
-	etag := http.Header{"Etag": []string{fmt.Sprint(f.etag)}}
 	path := req.URL.EscapedPath()
 	// every KeyValueStore call has the store ARN as its first path segment,
 	// escaped by the SDK (":" as %3A, "/" as %2F)
@@ -58,6 +67,25 @@ func (f *fakeKvStore) RoundTrip(req *http.Request) (*http.Response, error) {
 	// ListKeys is GET /key-value-stores/<arn>/keys; GetKey is
 	// GET /key-value-stores/<arn>/keys/<key>, even for a key named "keys"
 	listKeys := req.Method == http.MethodGet && rest == "keys"
+	call := "UpdateKeys"
+	switch {
+	case listKeys:
+		call = "ListKeys"
+	case req.Method == http.MethodGet && strings.Contains(path, "/keys/"):
+		call = "GetKey"
+	case req.Method == http.MethodGet:
+		call = "DescribeKeyValueStore"
+	}
+	if f.before != nil {
+		f.before(call)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.calls == nil {
+		f.calls = map[string]int{}
+	}
+	f.calls[call]++
+	etag := http.Header{"Etag": []string{fmt.Sprint(f.etag)}}
 	if arn, err := url.PathUnescape(segment); err == nil {
 		fail := f.fail
 		if listKeys {
@@ -89,6 +117,10 @@ func (f *fakeKvStore) RoundTrip(req *http.Request) (*http.Response, error) {
 	case req.Method == http.MethodGet:
 		return reply(http.StatusOK, etag, `{"ItemCount":0,"TotalSizeInBytes":0}`)
 	case req.Method == http.MethodPost && strings.HasSuffix(path, "/keys"):
+		if f.strict && req.Header.Get("If-Match") != fmt.Sprint(f.etag) {
+			h := http.Header{"X-Amzn-Errortype": []string{"ValidationException"}}
+			return reply(http.StatusBadRequest, h, `{"Message":"Pre-Condition failed"}`)
+		}
 		var in struct {
 			Puts    []struct{ Key, Value string }
 			Deletes []struct{ Key string }
@@ -104,7 +136,9 @@ func (f *fakeKvStore) RoundTrip(req *http.Request) (*http.Response, error) {
 			f.keys[p.Key] = p.Value
 		}
 		f.etag++
-		return reply(http.StatusOK, nil, fmt.Sprintf(`{"ETag":"%d","ItemCount":%d,"TotalSizeInBytes":0}`, f.etag, len(f.keys)))
+		// the new ETag comes in the ETag header, as from AWS
+		h := http.Header{"Etag": []string{fmt.Sprint(f.etag)}}
+		return reply(http.StatusOK, h, fmt.Sprintf(`{"ItemCount":%d,"TotalSizeInBytes":0}`, len(f.keys)))
 	}
 	return nil, fmt.Errorf("unexpected request %s %s", req.Method, path)
 }

@@ -2,9 +2,7 @@ package resource
 
 import (
 	"errors"
-	"math/rand"
 	"strings"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudfrontkeyvaluestore"
@@ -133,8 +131,7 @@ func (r *KvKeys) upload(client *cloudfrontkeyvaluestore.Client, store string, na
 		})
 	}
 
-	// Update keys with retry support (passing nil for etag to fetch a new one)
-	return r.updateKeys(client, store, nil, putItems, nil)
+	return r.updateKeys(client, store, putItems, nil)
 }
 
 func (r *KvKeys) purge(client *cloudfrontkeyvaluestore.Client, store string, namespace string, entries map[string]string) error {
@@ -162,14 +159,14 @@ func (r *KvKeys) purge(client *cloudfrontkeyvaluestore.Client, store string, nam
 			if strings.HasPrefix(*item.Key, namespace+":") {
 				// Extract the key without namespace prefix
 				keyWithoutNamespace := strings.TrimPrefix(*item.Key, namespace+":")
-				
+
 				// Skip keys that exist in entries
 				if entries != nil {
 					if _, exists := entries[keyWithoutNamespace]; exists {
 						continue
 					}
 				}
-				
+
 				keysToDelete = append(keysToDelete, *item.Key)
 			}
 		}
@@ -193,110 +190,53 @@ func (r *KvKeys) purge(client *cloudfrontkeyvaluestore.Client, store string, nam
 		})
 	}
 
-	// Update keys with retry support (passing nil for etag to fetch a new one)
-	return r.updateKeys(client, store, nil, nil, deleteItems)
+	return r.updateKeys(client, store, nil, deleteItems)
 }
 
-func (r *KvKeys) updateKeys(client *cloudfrontkeyvaluestore.Client, store string, etag *string, putItems []types.PutKeyRequestListItem, deleteItems []types.DeleteKeyRequestListItem) error {
-	// If etag is nil, fetch a new one
-	if etag == nil {
-		descResp, err := client.DescribeKeyValueStore(r.context, &cloudfrontkeyvaluestore.DescribeKeyValueStoreInput{
-			KvsARN: aws.String(store),
-		})
-		if err != nil {
-			return err
-		}
-		etag = descResp.ETag
-	}
-
-	// Process in batches of 50
+// updateKeys writes putItems and deleteItems to the store, 50 at a time, all
+// batches with the store's lock held, each against the ETag that the previous
+// batch's write returned. A batch that a writer from outside the process beats
+// is tried again with a fresh ETag (see withKvStore), and the batches written
+// before it are not written again.
+func (r *KvKeys) updateKeys(client *cloudfrontkeyvaluestore.Client, store string, putItems []types.PutKeyRequestListItem, deleteItems []types.DeleteKeyRequestListItem) error {
 	const batchSize = 50
-	
-	// Determine if we have items to process in this call
-	hasPuts := len(putItems) > 0
-	hasDeletes := len(deleteItems) > 0
-	
-	// If there are no items to process, we're done
-	if !hasPuts && !hasDeletes {
+
+	var etag *string
+	return withKvStore(r.context, store, func() error {
+		for len(putItems) > 0 || len(deleteItems) > 0 {
+			if etag == nil {
+				descResp, err := client.DescribeKeyValueStore(r.context, &cloudfrontkeyvaluestore.DescribeKeyValueStoreInput{
+					KvsARN: aws.String(store),
+				})
+				if err != nil {
+					return err
+				}
+				etag = descResp.ETag
+			}
+
+			// puts first, then deletes in whatever room the batch has left
+			putBatch := putItems[:min(len(putItems), batchSize)]
+			deleteBatch := deleteItems[:min(len(deleteItems), batchSize-len(putBatch))]
+			input := &cloudfrontkeyvaluestore.UpdateKeysInput{
+				KvsARN:  aws.String(store),
+				IfMatch: etag,
+			}
+			if len(putBatch) > 0 {
+				input.Puts = putBatch
+			}
+			if len(deleteBatch) > 0 {
+				input.Deletes = deleteBatch
+			}
+			resp, err := client.UpdateKeys(r.context, input)
+			if err != nil {
+				// the next attempt needs the store's current ETag
+				etag = nil
+				return err
+			}
+			etag = resp.ETag
+			putItems = putItems[len(putBatch):]
+			deleteItems = deleteItems[len(deleteBatch):]
+		}
 		return nil
-	}
-	
-	// Get the puts and deletes for this batch
-	var putBatch []types.PutKeyRequestListItem
-	var deleteBatch []types.DeleteKeyRequestListItem
-	var remainingPuts []types.PutKeyRequestListItem
-	var remainingDeletes []types.DeleteKeyRequestListItem
-	
-	// Calculate how many items we can include in this batch
-	availableBatchSize := batchSize
-	
-	// Process puts up to batch size
-	if hasPuts {
-		if len(putItems) <= availableBatchSize {
-			putBatch = putItems
-			remainingPuts = nil
-		} else {
-			putBatch = putItems[:availableBatchSize]
-			remainingPuts = putItems[availableBatchSize:]
-		}
-		
-		// Adjust available batch size for deletes
-		availableBatchSize -= len(putBatch)
-	}
-	
-	// Process deletes with remaining batch size
-	if hasDeletes && availableBatchSize > 0 {
-		if len(deleteItems) <= availableBatchSize {
-			deleteBatch = deleteItems
-			remainingDeletes = nil
-		} else {
-			deleteBatch = deleteItems[:availableBatchSize]
-			remainingDeletes = deleteItems[availableBatchSize:]
-		}
-	} else if hasDeletes {
-		// No space in this batch, all deletes go to next batch
-		remainingDeletes = deleteItems
-	}
-	
-	// Prepare update input
-	input := &cloudfrontkeyvaluestore.UpdateKeysInput{
-		KvsARN:  aws.String(store),
-		IfMatch: etag,
-	}
-	
-	// Add puts if we have any
-	if len(putBatch) > 0 {
-		input.Puts = putBatch
-	}
-	
-	// Add deletes if we have any
-	if len(deleteBatch) > 0 {
-		input.Deletes = deleteBatch
-	}
-	
-	// Update keys
-	resp, err := client.UpdateKeys(r.context, input)
-	
-	// Handle errors
-	if err != nil {
-		var preconditionFailedErr *types.ValidationException
-		if errors.As(err, &preconditionFailedErr) && 
-		   preconditionFailedErr.Message != nil && 
-		   strings.Contains(*preconditionFailedErr.Message, "Pre-Condition failed") {
-			
-			// Sleep for a random time between 100 and 500ms to reduce contention
-			time.Sleep(time.Duration(rand.Intn(400)+100) * time.Millisecond)
-			
-			// Retry with nil etag (to force fetching a new one) and the same batch
-			return r.updateKeys(client, store, nil, putItems, deleteItems)
-		}
-		return err
-	}
-	
-	// Process any remaining items
-	if len(remainingPuts) > 0 || len(remainingDeletes) > 0 {
-		return r.updateKeys(client, store, resp.ETag, remainingPuts, remainingDeletes)
-	}
-	
-	return nil
+	})
 }
