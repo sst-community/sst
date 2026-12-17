@@ -208,7 +208,7 @@ func TestEnvironmentNotStartedAfterARebuildIsForgotten(t *testing.T) {
 		}
 	}
 	reboots := idle.reboots.Load()
-	bus.Publish(&watcher.FileChangedEvent{Path: "src/handler.ts"})
+	bus.Publish(&watcher.FilesChangedEvent{Paths: []string{"src/handler.ts"}})
 	time.Sleep(1500 * time.Millisecond)
 
 	got, err := idle.invoke("y")

@@ -64,8 +64,9 @@ func TestBuildAll(t *testing.T) {
 	}
 }
 
-// When several files change at once, the functions that use them are each built
-// once, at the same time, and their workers start again.
+// When several files change at once, the watcher lists them in one event, and
+// the functions that use any of them are each built once, at the same time, and
+// their workers start again.
 func TestFunctionRebuildsChangedFilesTogether(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -125,9 +126,12 @@ func TestFunctionRebuildsChangedFilesTogether(t *testing.T) {
 	}
 	fake.maxBuilding.Store(0)
 
-	for _, file := range []string{"a.ts", "b.ts", "c.ts"} {
-		bus.Publish(&watcher.FileChangedEvent{Path: filepath.Join(dir, file)})
+	// the first file is one no function uses
+	changed := []string{}
+	for _, file := range []string{"notes.md", "a.ts", "b.ts", "c.ts"} {
+		changed = append(changed, filepath.Join(dir, file))
 	}
+	bus.Publish(&watcher.FilesChangedEvent{Paths: changed})
 
 	for range 2 {
 		select {

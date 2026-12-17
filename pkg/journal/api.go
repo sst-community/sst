@@ -348,6 +348,9 @@ func (s *Server) startUpdate(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	s.log.Info("update started", "kind", u.kind, "update", u.id, "version", u.version, "journalVersion", journal)
+	if journal == 0 {
+		s.report.printf("Pulumi is not journaling: every step rewrites the whole state")
+	}
 	s.reply(w, http.StatusOK, apitype.StartUpdateResponse{
 		Version:         u.version,
 		Token:           lease,

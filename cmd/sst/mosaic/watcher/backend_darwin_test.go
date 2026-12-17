@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -375,6 +376,10 @@ func TestFSEventsCloseWhileCallbacksRun(t *testing.T) {
 // Linux can still report it twice, depending on timing; that's older and
 // separate.)
 func TestStartReportsFileInNewDirectoryOnce(t *testing.T) {
+	// The walk of the new directory and the backend can both report the file,
+	// and the two have to fall in one window.
+	useDevQuiet(t)
+
 	root := t.TempDir()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -386,8 +391,8 @@ func TestStartReportsFileInNewDirectoryOnce(t *testing.T) {
 		errCh <- Start(ctx, WatchConfig{Root: root, Watch: project.Watch{}})
 	}()
 	waitForWatcherReady(t, filepath.Join(root, "watcher-ready.txt"), events)
-	// Let the probe's own events pass the 500ms debounce.
-	time.Sleep(700 * time.Millisecond)
+	// Let the probe's own changes be published before the new folder's.
+	time.Sleep(quiet + 200*time.Millisecond)
 
 	dir := filepath.Join(root, "src", "newpkg")
 	require.NoError(t, os.MkdirAll(dir, 0755))
@@ -395,12 +400,12 @@ func TestStartReportsFileInNewDirectoryOnce(t *testing.T) {
 	require.NoError(t, os.WriteFile(path, []byte("export {}\n"), 0644))
 
 	n := 0
-	deadline := time.After(2 * time.Second)
+	deadline := time.After(2*quiet + time.Second)
 collect:
 	for {
 		select {
 		case evt := <-events:
-			if changed, ok := evt.(*FileChangedEvent); ok && changed.Path == path {
+			if changed, ok := evt.(*FilesChangedEvent); ok && slices.Contains(changed.Paths, path) {
 				n++
 			}
 		case <-deadline:

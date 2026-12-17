@@ -317,6 +317,7 @@ func (p *Project) run(ctx context.Context, input *StackInput) error {
 			Project:   p.app.Name,
 			Stack:     p.app.Stage,
 			Dir:       workdir.Backend(),
+			Report:    flag.SST_PULUMI_JOURNALING_LOGS,
 		})
 		if err != nil {
 			return err
