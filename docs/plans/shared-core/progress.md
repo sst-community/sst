@@ -2,6 +2,11 @@
 
 The log, newest first. The plan is [plan.md](plan.md).
 
+## 2026-12-16, later: `main` merged into `v5` again, with #423 and #431
+
+- **`main` merged into `v5`**, up to `3119124e4`, with no conflicts: the journaling backend's lines and errors in the UI with `SST_PULUMI_JOURNALING_LOGS` (#423), and `sst dev` building and deploying once a second with no changes has passed, publishing anyway after ten windows of changes that don't stop, with `SST_WATCHER_DEBOUNCE` to set the wait (#431). Both are the engine's, so nothing needs porting; #431's `watch` docs in `platform/src/config.ts` apply to SST 5 as written. Every file of the engine is the same on both lines again.
+- **Checked:** the Go suite, `tsc`, the API reports and the generated pages.
+
 ## 2026-12-16: `main` merged into `v5`, with 4.28.1, 4.28.2 and 4.29.0
 
 - **`main` merged into `v5`** (`b50e8473c`), 36 commits, up to `e6a5cc9db`, which has the pull requests merged the same day after 4.29.0. It conflicted only in SST 4's components that SST 5 replaces, where it keeps `v5`'s, and in examples `v5` removed; `main`'s new examples and its tests of SST 4's components stay out. Every file of the engine is the same on both lines again. It brings the RPC server without its 10s header timeout (#378), the Docker check at the start of a deploy (#396), `sst dev` waiting for an invocation until Lambda's deadline (#407), a Python container on its runtime's Python (#409), Pulumi's steps journaled (#350), `nodejs.install` into a prebuilt bundle (#417) and with the glibc binaries (#435), one pending state push (#424), the local `PATH` and `HOME` for live workers (#427), a restarted tab's own log (#429), a uv member named after its package (#428), the AWS provider at 7.58.0 (#406, #418), astro-sst 4.0.1 (#392, #403) and the SolidStart 2 template.
