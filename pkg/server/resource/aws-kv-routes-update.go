@@ -4,10 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
 	"slices"
-	"strings"
-	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/cloudfrontkeyvaluestore"
@@ -44,41 +41,17 @@ func (r *KvRoutesUpdate) Create(input *KvRoutesUpdateInputs, output *CreateResul
 	}
 	client := cloudfrontkeyvaluestore.NewFromConfig(cfg)
 
-	// get etag
-	etag, err := r.getEtag(client, input.Store)
-	if err != nil {
-		return err
-	}
-
-	// get routes
+	// append the route if it's not there yet
 	fullKey := input.Namespace + ":" + input.Key
-	existingRoutes, chunkNum, err := r.getRoutes(client, input.Store, fullKey)
+	err = withKvStore(r.context, input.Store, func() error {
+		return r.change(client, input.Store, fullKey, func(routes []string) []string {
+			if !slices.Contains(routes, input.Entry) {
+				routes = append(routes, input.Entry)
+			}
+			return routes
+		})
+	})
 	if err != nil {
-		// check etag to see if this happened b/c routes were updated in the meantime
-		newEtag, err := r.getEtag(client, input.Store)
-		if err == nil && newEtag != etag {
-			// sleep for a random time between 100 and 500ms
-			time.Sleep(time.Duration(rand.Intn(400)+100) * time.Millisecond)
-			return r.Create(input, output)
-		}
-		return err
-	}
-
-	// append route if not exists
-	routes := existingRoutes
-	if !slices.Contains(routes, input.Entry) {
-		routes = append(routes, input.Entry)
-	}
-
-	// set routes
-	err = r.setRoutes(client, input.Store, etag, fullKey, routes, chunkNum)
-	if err != nil {
-		var preconditionFailedErr *types.ValidationException
-		if errors.As(err, &preconditionFailedErr) && preconditionFailedErr.Message != nil && strings.Contains(*preconditionFailedErr.Message, "Pre-Condition failed") {
-			// sleep for a random time between 100 and 500ms
-			time.Sleep(time.Duration(rand.Intn(400)+100) * time.Millisecond)
-			return r.Create(input, output)
-		}
 		return err
 	}
 
@@ -134,41 +107,18 @@ func (r *KvRoutesUpdate) Update(input *UpdateInput[KvRoutesUpdateInputs, KvRoute
 	}
 	client := cloudfrontkeyvaluestore.NewFromConfig(cfg)
 
-	// get etag
-	etag, err := r.getEtag(client, input.News.Store)
-	if err != nil {
-		return err
-	}
-
-	// get routes
-	fullKey := input.News.Namespace + ":" + input.News.Key
-	existingEntries, chunkNum, err := r.getRoutes(client, input.News.Store, fullKey)
-	if err != nil {
-		// check etag to see if this happened b/c routes were updated in the meantime
-		newEtag, err := r.getEtag(client, input.News.Store)
-		if err == nil && newEtag != etag {
-			// sleep for a random time between 100 and 500ms
-			time.Sleep(time.Duration(rand.Intn(400)+100) * time.Millisecond)
-			return r.Update(input, output)
-		}
-		return err
-	}
-
 	// Remove the old entry and add new
-	entries := removeRoute(existingEntries, input.Olds.Entry)
-	if !slices.Contains(entries, input.News.Entry) {
-		entries = append(entries, input.News.Entry)
-	}
-
-	// Save routes
-	err = r.setRoutes(client, input.News.Store, etag, fullKey, entries, chunkNum)
+	fullKey := input.News.Namespace + ":" + input.News.Key
+	err = withKvStore(r.context, input.News.Store, func() error {
+		return r.change(client, input.News.Store, fullKey, func(existing []string) []string {
+			entries := removeRoute(existing, input.Olds.Entry)
+			if !slices.Contains(entries, input.News.Entry) {
+				entries = append(entries, input.News.Entry)
+			}
+			return entries
+		})
+	})
 	if err != nil {
-		var preconditionFailedErr *types.ValidationException
-		if errors.As(err, &preconditionFailedErr) && preconditionFailedErr.Message != nil && strings.Contains(*preconditionFailedErr.Message, "Pre-Condition failed") {
-			// sleep for a random time between 100 and 500ms
-			time.Sleep(time.Duration(rand.Intn(400)+100) * time.Millisecond)
-			return r.Update(input, output)
-		}
 		return err
 	}
 
@@ -191,55 +141,64 @@ func (r *KvRoutesUpdate) Delete(input *DeleteInput[KvRoutesUpdateOutputs], outpu
 	}
 	client := cloudfrontkeyvaluestore.NewFromConfig(cfg)
 
-	// get etag
-	etag, err := r.getEtag(client, input.Outs.Store)
-	if err != nil {
-		if r.storeGone(client, input.Outs.Store, err) {
-			// the store was deleted, and its routes with it
-			return nil
-		}
-		return err
-	}
-
-	// get routes
 	fullKey := input.Outs.Namespace + ":" + input.Outs.Key
-	existingRoutes, chunkNum, err := r.getRoutes(client, input.Outs.Store, fullKey)
-	if err != nil {
-		// check etag to see if this happened b/c routes were updated in the meantime
-		newEtag, err := r.getEtag(client, input.Outs.Store)
-		if err == nil && newEtag != etag {
-			// sleep for a random time between 100 and 500ms
-			time.Sleep(time.Duration(rand.Intn(400)+100) * time.Millisecond)
-			return r.Delete(input, output)
+	return withKvStore(r.context, input.Outs.Store, func() error {
+		// get etag
+		etag, err := r.getEtag(client, input.Outs.Store)
+		if err != nil {
+			if r.storeGone(client, input.Outs.Store, err) {
+				// the store was deleted, and its routes with it
+				return nil
+			}
+			return err
 		}
+
+		// get routes
+		existingRoutes, chunkNum, err := r.getRoutes(client, input.Outs.Store, fullKey)
+		if err != nil {
+			return r.changedSince(client, input.Outs.Store, etag, err)
+		}
+
+		// Remove route
+		routes := removeRoute(existingRoutes, input.Outs.Entry)
+
+		// Route not found - DO NOT do optimizations like this b/c existingRoutes might not
+		// contain the latest data. Etag might have changed from when etag was first retrieved.
+		//if len(routes) == len(existingRoutes) {
+		//	return nil
+		//}
+
+		if len(routes) == 0 {
+			return r.deleteKey(client, input.Outs.Store, etag, fullKey, chunkNum)
+		}
+		return r.setRoutes(client, input.Outs.Store, etag, fullKey, routes, chunkNum)
+	})
+}
+
+// change is one attempt at a read-modify-write of the route list at key: it
+// reads the store's ETag and the list, and writes edit's result if the ETag is
+// still the same. A conflict is for withKvStore to retry.
+func (r *KvRoutesUpdate) change(client *cloudfrontkeyvaluestore.Client, store, key string, edit func([]string) []string) error {
+	etag, err := r.getEtag(client, store)
+	if err != nil {
 		return err
 	}
-
-	// Remove route
-	routes := removeRoute(existingRoutes, input.Outs.Entry)
-
-	// Route not found - DO NOT do optimizations like this b/c existingRoutes might not
-	// contain the latest data. Etag might have changed from when etag was first retrieved.
-	//if len(routes) == len(existingRoutes) {
-	//	return nil
-	//}
-
-	if len(routes) == 0 {
-		err = r.deleteKey(client, input.Outs.Store, etag, fullKey, chunkNum)
-	} else {
-		err = r.setRoutes(client, input.Outs.Store, etag, fullKey, routes, chunkNum)
-	}
+	routes, chunkNum, err := r.getRoutes(client, store, key)
 	if err != nil {
-		var preconditionFailedErr *types.ValidationException
-		if errors.As(err, &preconditionFailedErr) && preconditionFailedErr.Message != nil && strings.Contains(*preconditionFailedErr.Message, "Pre-Condition failed") {
-			// sleep for a random time between 100 and 500ms
-			time.Sleep(time.Duration(rand.Intn(400)+100) * time.Millisecond)
-			return r.Delete(input, output)
-		}
-		return err
+		return r.changedSince(client, store, etag, err)
 	}
+	return r.setRoutes(client, store, etag, key, edit(routes), chunkNum)
+}
 
-	return nil
+// changedSince is errKvStoreChanged if reading the routes failed because the
+// store changed after etag was read, as a chunk that another writer deleted
+// in between, and err otherwise
+func (r *KvRoutesUpdate) changedSince(client *cloudfrontkeyvaluestore.Client, store, etag string, err error) error {
+	newEtag, etagErr := r.getEtag(client, store)
+	if etagErr == nil && newEtag != etag {
+		return fmt.Errorf("%w: %w", errKvStoreChanged, err)
+	}
+	return err
 }
 
 // storeGone reports whether err, from DescribeKeyValueStore, means the store
