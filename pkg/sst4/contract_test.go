@@ -404,6 +404,7 @@ func TestRegisterRPC(t *testing.T) {
 		"Resource.Cloudflare.WorkerScript",
 		"Resource.Vercel.DnsRecord",
 		"Provider.Aws",
+		"Aws.NatAddressRelease",
 	} {
 		if err := server.RegisterName(name, probe{}); err == nil {
 			t.Errorf("%v isn't served", name)

@@ -181,7 +181,8 @@ func (s *Server) Env() []string {
 		"PULUMI_BACKEND_URL=" + s.URL(),
 		"PULUMI_ACCESS_TOKEN=" + s.token,
 		// Pulumi stores the account it logs in with. Keep it out of the
-		// shared PULUMI_HOME: the URL and the token change on every update.
+		// shared PULUMI_HOME (global.CacheDir): the URL and the token change
+		// on every update.
 		"PULUMI_CREDENTIALS_PATH=" + s.opts.Dir,
 		// The secrets keep being encrypted with SST's passphrase, which the
 		// state records. Without this an HTTP backend defaults to Pulumi

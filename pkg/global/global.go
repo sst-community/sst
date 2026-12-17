@@ -41,8 +41,31 @@ var configDir = (func() string {
 	return result
 }())
 
+// cacheDir is SST's folder in the user's cache folder: $XDG_CACHE_HOME or
+// ~/.cache on Linux, ~/Library/Caches on macOS, %LocalAppData% on Windows.
+// It is Pulumi's home, where its plugins go. Where there is no cache folder
+// to use (no $HOME and no $XDG_CACHE_HOME, say, or a relative one), it is the
+// config folder, Pulumi's home before.
+var cacheDir = (func() string {
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return configDir
+	}
+	result := filepath.Join(cache, "sst")
+	if err := os.MkdirAll(result, 0755); err != nil {
+		return configDir
+	}
+	return result
+}())
+
 func ConfigDir() string {
 	return configDir
+}
+
+// CacheDir is where SST keeps what it can download again: Pulumi's home, with
+// its plugins (PULUMI_HOME).
+func CacheDir() string {
+	return cacheDir
 }
 
 func BinPath() string {

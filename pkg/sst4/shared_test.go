@@ -91,6 +91,17 @@ func TestSharedMicrovmImagePruneFields(t *testing.T) {
 	}
 }
 
+// The NAT address release isn't in the recordings either: its fields are
+// pinned to what the Vpc's hook sends and reads (aws/vpc.ts on main)
+func TestSharedNatAddressReleaseFields(t *testing.T) {
+	if fields := jsonFields(resource.NatAddressReleaseInputs{}); !reflect.DeepEqual(fields, []string{"allocationIds", "natType", "region", "vpcId"}) {
+		t.Errorf("the inputs are %v", fields)
+	}
+	if fields := jsonFields(resource.NatAddressReleaseOutputs{Warning: "w"}); !reflect.DeepEqual(fields, []string{"warning"}) {
+		t.Errorf("the outputs are %v", fields)
+	}
+}
+
 func withoutProvider(values map[string]interface{}) map[string]interface{} {
 	result := map[string]interface{}{}
 	for key, value := range values {

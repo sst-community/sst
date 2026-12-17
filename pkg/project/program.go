@@ -97,7 +97,7 @@ func (p *Project) programEnv(base []string, passphrase, backend string, secrets,
 		"PULUMI_IGNORE_AMBIENT_PLUGINS=true",
 		// "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true",
 		"NODE_OPTIONS="+nodeOptions,
-		"PULUMI_HOME="+global.ConfigDir(),
+		"PULUMI_HOME="+global.CacheDir(),
 	)
 	if server != "" {
 		env = append(env, "SST_SERVER="+server)
