@@ -131,6 +131,20 @@ describe("ApiGatewayV1 route parent", () => {
     ).toEqual(["a", "{id}"]);
   });
 
+  it("adds an integration route under the parent", async () => {
+    const api = new ApiGatewayV1("ParentIntegration");
+    const route = api.routeIntegration(
+      "POST /run",
+      { type: "mock", requestTemplates: { "application/json": "{}" } },
+      { parent: svc },
+    );
+    await value(route.nodes.integration.resourceId);
+    expect(byPart("ParentIntegration", "run").inputs.parentId).toBe("svc-id");
+    expect(await value(route.nodes.integration.resourceId)).toBe(
+      `${byPart("ParentIntegration", "run").name}_id`,
+    );
+  });
+
   it("keeps routes without a parent under the API's root", async () => {
     const api = new ApiGatewayV1("NoParent");
     const routes = [
