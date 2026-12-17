@@ -248,3 +248,34 @@ func TestNoContractStops(t *testing.T) {
 	assert.PanicsWithValue(t, stops, func() { p.RegisterRPC(context.Background(), rpc.NewServer()) })
 	assert.PanicsWithValue(t, stops, func() { p.Lock("deploy") })
 }
+
+// rpcProbe is a service the RPC server can register, to tell whether a name
+// is taken: registering a name that's served fails
+type rpcProbe struct{}
+
+func (rpcProbe) Call(input *struct{}, output *struct{}) error { return nil }
+
+// SST 5's components call what the program contract serves, which includes
+// the Vpc's NAT address release, as SST 4's contract serves it
+func TestProgramContractRegisterRPC(t *testing.T) {
+	server := rpc.NewServer()
+	programContract{}.RegisterRPC(context.Background(), &Project{}, server)
+	for _, name := range []string{"Provider.Aws", "Move", "Aws.NatAddressRelease"} {
+		if err := server.RegisterName(name, rpcProbe{}); err == nil {
+			t.Errorf("%v isn't served", name)
+		}
+	}
+	// and nothing of SST 4's provider resources, which SST 5's are served
+	// by the sst provider instead
+	if err := server.RegisterName("Resource.Aws.KvKeys", rpcProbe{}); err != nil {
+		t.Errorf("Resource.Aws.KvKeys is served: %v", err)
+	}
+}
+
+// The release reaches AWS with the stage's AWS setup, and says so when the
+// stage has none
+func TestNatAddressReleaseNeedsTheAwsProvider(t *testing.T) {
+	p := &Project{}
+	_, err := p.awsConfig()
+	assert.EqualError(t, err, "aws provider not found")
+}
