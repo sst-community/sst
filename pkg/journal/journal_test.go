@@ -37,7 +37,7 @@ func pulumiEnv(t *testing.T) (string, []string) {
 	t.Helper()
 	cli := global.PulumiPath()
 	pinnedCLI(t, cli)
-	plugin := filepath.Join(global.ConfigDir(), "plugins", randomPlugin)
+	plugin := filepath.Join(global.CacheDir(), "plugins", randomPlugin)
 	if _, err := os.Stat(plugin); err != nil {
 		t.Skipf("no %s plugin at %s", randomPlugin, plugin)
 	}
