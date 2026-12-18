@@ -32,5 +32,5 @@ This is sst-community, a fork of SST. `MAINTAINING.md` covers merging an SST rel
 2. `cd examples/<app> && bun install`
 3. `go run ../../cmd/sst deploy`
 4. Verify with `curl` or AWS CLI
-5. Don't clean up unless told to
+5. Remove test stages after testing and verify no test resources remain.
 6. `sst dev --mode=basic` for dev mode
