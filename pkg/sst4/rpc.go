@@ -18,9 +18,10 @@ var SST_BUILD_CONCURRENCY_SITE = os.Getenv("SST_BUILD_CONCURRENCY_SITE")
 // registerRPC serves what SST 4's components call the CLI for, as SST
 // 4.25.0's CLI served them: their provider resources, as
 // Resource.<Cloud>.<Name>, and Provider.Aws. Since then, it also serves
-// Aws.NatAddressRelease, which the Vpc's hooks call. The resources both lines have
-// byte for byte are SST 5's own types, given the stage's AWS setup as SST 4
-// gave it; the others are SST 4's, in this package.
+// Aws.NatAddressRelease, which the Vpc's hooks call, and Aws.ApiGatewayMethods,
+// which the ApiGatewayV1 component reads its REST API's methods with. The
+// resources both lines have byte for byte are SST 5's own types, given the
+// stage's AWS setup as SST 4 gave it; the others are SST 4's, in this package.
 func registerRPC(ctx context.Context, p *project.Project, r *rpc.Server) {
 	awsResource := &AwsResource{ctx, p}
 	shared := resource.NewAwsResource(ctx, awsResource.config)
@@ -46,6 +47,10 @@ func registerRPC(ctx context.Context, p *project.Project, r *rpc.Server) {
 	// What the Vpc's hooks call to free its NAT Elastic IPs when its `nat`
 	// switches: no resource, so it's not served as one
 	r.RegisterName("Aws.NatAddressRelease", &resource.NatAddressRelease{AwsResource: shared})
+
+	// What the ApiGatewayV1 component reads its REST API's methods with, to
+	// find the routes the program removed: read only, no resource either
+	r.RegisterName("Aws.ApiGatewayMethods", &resource.ApiGatewayMethods{AwsResource: shared})
 
 	// Cloudflare Resources
 	r.RegisterName("Resource.Cloudflare.DnsRecord", &CloudflareDnsRecord{cloudflareResource})
