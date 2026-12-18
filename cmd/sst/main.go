@@ -125,18 +125,21 @@ func main() {
 }
 
 func run() error {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// An interrupt cancels the context with its own cause, so a run can tell
+	// it from the CLI stopping for another reason, such as its local server
+	// exiting
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
 	interruptChannel := make(chan os.Signal, 1)
 	signal.Notify(interruptChannel, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		<-interruptChannel
 		slog.Info("interrupted")
-		cancel()
+		cancel(project.ErrInterrupted)
 	}()
 	// The commands the platform's components have
 	root.Children = cli.Commands(root.Children, cli.PlatformContract())
-	c, err := cli.New(ctx, cancel, root, version)
+	c, err := cli.New(ctx, func() { cancel(nil) }, root, version)
 	if err != nil {
 		return err
 	}
