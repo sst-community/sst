@@ -1044,7 +1044,7 @@ func withUnreportedFailure(errors []Error, exitCode int, finished, policyFailure
 		return errors, finished
 	}
 	return append(errors, Error{
-		Message: fmt.Sprintf("Pulumi exited with code %d without a structured error.", exitCode),
+		Message: fmt.Sprintf("Pulumi failed with exit code %d but reported no error.", exitCode),
 		Help:    []string{"For more details, check .sst/log/pulumi.log and .sst/log/pulumi.err.log."},
 	}), finished
 }

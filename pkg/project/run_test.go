@@ -245,7 +245,7 @@ func TestWithUnreportedFailure(t *testing.T) {
 			false,
 			false,
 			[]Error{{
-				Message: "Pulumi exited with code 1 without a structured error.",
+				Message: "Pulumi failed with exit code 1 but reported no error.",
 				Help:    []string{"For more details, check .sst/log/pulumi.log and .sst/log/pulumi.err.log."},
 			}},
 			true,
@@ -272,7 +272,7 @@ func TestWithUnreportedFailure(t *testing.T) {
 // server exits is a failure: it gets the fallback error, not "Interrupted".
 func TestOnlyAnInterruptKeepsAFailedRunInterrupted(t *testing.T) {
 	fallback := []Error{{
-		Message: "Pulumi exited with code 1 without a structured error.",
+		Message: "Pulumi failed with exit code 1 but reported no error.",
 		Help:    []string{"For more details, check .sst/log/pulumi.log and .sst/log/pulumi.err.log."},
 	}}
 
