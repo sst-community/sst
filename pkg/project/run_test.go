@@ -218,3 +218,39 @@ func TestACorruptedStateIsAnErrorOfTheRun(t *testing.T) {
 		t.Errorf("the error isn't the one SST gives a corrupted state: %+v", corrupted)
 	}
 }
+
+func TestWithUnreportedFailure(t *testing.T) {
+	diagnostic := Error{Message: "resource update failed"}
+	cases := []struct {
+		name          string
+		errors        []Error
+		exitCode      int
+		finished      bool
+		policyFailure bool
+		want          []Error
+	}{
+		{"successful run", nil, 0, true, false, nil},
+		{"structured error", []Error{diagnostic}, 1, true, false, []Error{diagnostic}},
+		{"interrupted run", nil, 1, false, false, nil},
+		{"policy failure", nil, 1, true, true, nil},
+		{
+			"failed run without diagnostic",
+			nil,
+			1,
+			true,
+			false,
+			[]Error{{
+				Message: "Pulumi exited with code 1 without a structured error.",
+				Help:    []string{"For more details, check .sst/log/pulumi.log."},
+			}},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := withUnreportedFailure(c.errors, c.exitCode, c.finished, c.policyFailure)
+			if !reflect.DeepEqual(got, c.want) {
+				t.Errorf("got %+v, want %+v", got, c.want)
+			}
+		})
+	}
+}
