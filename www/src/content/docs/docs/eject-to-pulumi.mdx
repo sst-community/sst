@@ -91,6 +91,7 @@ pulumi/
 ├── sst-ejected.ts          SST's components, as Pulumi's own resources
 ├── sst-ejected-build.ts    nodeBuild(), to build a Node.js function
 ├── sst-ejected-links/      each Node.js function's links, from SST's last build
+├── sst-ejected-files/      a folder of SST's that a part takes, if any
 ├── EJECTED.md              what's left to do by hand
 ├── package.json            Pulumi's packages, at the versions SST deployed with
 └── tsconfig.json
@@ -140,7 +141,7 @@ A component of the app's own is a Pulumi component of the same type and name, wi
 
 It's written from the state, not copied from `sst.config.ts`: a loop, a condition or a value worked out in code is written as what it came to, for each stage. The comment above each says where in `sst.config.ts` it was made, to bring its logic over from.
 
-What `sst eject` can't write, like a resource inside another resource, a dynamic resource, whose provider is code, or one that takes a file, stays in the state and is protected, so a deploy that would delete it fails. `EJECTED.md` and `index.ts` list it: bring its code over, then run `pulumi state unprotect <urn>` on it.
+What `sst eject` can't write, like a resource inside another resource, a dynamic resource, whose provider is code, or one that takes a file, stays in the state and is protected, so a deploy that would delete it fails. `EJECTED.md` and `index.ts` list it: bring its code over, then run `pulumi state unprotect <urn>` on it. That changes the stack's state, so the eject can't be [undone](#undo) after it.
 
 ### The code
 
@@ -185,6 +186,12 @@ npx sst eject --undo --stages production,staging
 
 It removes only the stacks' state, not what's in the cloud, and leaves the project's files: delete them yourself. It compares each stack with what the eject put in it, and refuses if anything in it has changed, as after a `pulumi up`, or one that was stopped partway: SST's copy of the state is then older than what's in the cloud. With `--dry-run`, it checks, and changes nothing. It works from another checkout too, with the same access to the backend and the stacks' secrets.
 
+It goes by the state of the stack the eject made, in the backend it was made in, so:
+
+- **A command that changes the state alone**, like `pulumi state unprotect`, which `EJECTED.md` can ask for, makes it refuse too.
+- **Don't undo after you move a stack to another backend** with `pulumi stack export` and `import`, and deploy it there. The stack the eject made is still as it was. The undo refuses when the project's `Pulumi.yaml` names another backend, but it can't tell from a checkout that doesn't have the project where the eject wrote it.
+- **Don't undo after a deploy with `PULUMI_SKIP_CHECKPOINTS=true`** that was stopped partway. Pulumi doesn't write what such a deploy changed to the state until it ends.
+
 ### What it refuses
 
 It stops before it changes anything:
@@ -195,6 +202,7 @@ It stops before it changes anything:
 - **A stage that isn't deployed**, or was last deployed by `sst dev`, whose functions run the stub. Deploy it with `sst deploy` first.
 - **Stages deployed with two versions of a provider**, as a project has one version of each package. Deploy every stage with the same version of SST first.
 - **An `--out` folder that isn't empty.**
+- **A folder of SST's that isn't what was deployed**, like the code of a `Router`'s edge signing function. The eject copies it to `sst-ejected-files/`, from the version of SST you run it with: deploy the stage with that version first.
 - What it refuses in a Pulumi program too: see [What it refuses](/docs/components-in-pulumi#what-it-refuses). In an app, it writes or keeps some of those: a provider the app made is written, and a resource of the app's that takes a file is kept, protected, in the state.
 
 ---
