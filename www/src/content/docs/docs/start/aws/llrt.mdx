@@ -1,0 +1,195 @@
+---
+title: LLRT on AWS with SST
+description: Deploy a JavaScript function to AWS Lambda with the LLRT custom runtime and SST.
+---
+
+[LLRT](https://github.com/awslabs/llrt) is an experimental JavaScript runtime designed for serverless workloads. This guide deploys a small handler on Lambda's Amazon Linux 2023 custom runtime.
+
+:::caution
+LLRT is experimental and is not a drop-in replacement for Node.js. It implements only a subset of Node.js APIs, and npm packages may depend on APIs LLRT does not support. Check the [compatibility matrix](https://github.com/awslabs/llrt#compatibility-matrix) and [API list](https://github.com/awslabs/llrt/blob/main/API.md), then test your application with the LLRT release you deploy.
+:::
+
+The [complete example](https://github.com/sst-community/sst/tree/main/examples/aws-llrt-lambda) is also available in the SST repo. This example uses only standard JavaScript APIs and does not rely on Node.js-specific packages.
+
+Before you get started, install [Bun](https://bun.sh/docs/installation) and Go, and [configure your AWS credentials](/docs/iam-credentials#credentials).
+
+---
+
+## 1. Get the example
+
+Clone the SST repo and prepare its CLI and platform:
+
+```bash
+git clone https://github.com/sst-community/sst.git
+cd sst
+bun run setup
+cd examples/aws-llrt-lambda
+bun install
+```
+
+The example includes a `package.json` that uses the fork's local SDK package. Its custom runtime build command downloads the LLRT Lambda release archive when needed, verifies its SHA-256 digest, extracts its executable `bootstrap`, and packages it alongside your handler. This example pins LLRT `v0.10.0-beta`; update the version and digest together when choosing a different release.
+
+```ts title="sst.config.ts"
+/// <reference path="./.sst/platform/config.d.ts" />
+
+export default $config({
+  app(input) {
+    return {
+      name: "llrt-lambda-example",
+      removal: input?.stage === "production" ? "retain" : "remove",
+      home: "aws",
+    };
+  },
+  async run() {
+    const llrt = sst.runtime({
+      lambda: "provided.al2023",
+      build: { command: "sh build.sh", output: "dist" },
+      dev: { command: "./bootstrap" },
+      watch: ["build.sh", "handler.mjs"],
+    });
+    const fn = new sst.aws.Function("Hello", {
+      runtime: llrt,
+      architecture: "x86_64",
+      handler: "handler.handler",
+      url: true,
+    });
+
+    return { url: fn.url };
+  },
+});
+```
+
+Add `build.sh`. SST runs this command for both deploys and `sst dev`, with `SST_BUILD` set to `deploy` or `dev`.
+
+```sh title="build.sh"
+#!/bin/sh
+set -eu
+
+llrt_version=v0.10.0-beta
+llrt_sha256=22c8618a5a7a1f75abe391ea6d9039c71f7abb3f7ae39b55b14789f964f958c4
+
+if [ "${SST_ARCHITECTURE:-}" != "x86_64" ]; then
+  echo "This example packages LLRT's x86-64 Lambda runtime; set architecture to x86_64." >&2
+  exit 1
+fi
+
+if [ "${SST_BUILD:-}" = "dev" ]; then
+  case "$(uname -s):$(uname -m)" in
+    Linux:x86_64|Linux:amd64) ;;
+    *)
+      echo "LLRT's Lambda bootstrap can run in sst dev only on Linux x86-64." >&2
+      exit 1
+      ;;
+  esac
+fi
+
+cache=".sst/llrt-${llrt_version}-x64"
+archive="${cache}.zip"
+mkdir -p "$cache" dist
+
+if [ ! -x "$cache/bootstrap" ]; then
+  curl -fsSL \
+    "https://github.com/awslabs/llrt/releases/download/${llrt_version}/llrt-lambda-x64.zip" \
+    -o "$archive"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual_sha256=$(sha256sum "$archive" | cut -d ' ' -f1)
+  elif command -v shasum >/dev/null 2>&1; then
+    actual_sha256=$(shasum -a 256 "$archive" | cut -d ' ' -f1)
+  else
+    echo "Install sha256sum or shasum to verify the LLRT release archive." >&2
+    exit 1
+  fi
+  if [ "$actual_sha256" != "$llrt_sha256" ]; then
+    rm -f "$archive"
+    echo "LLRT release archive checksum mismatch." >&2
+    exit 1
+  fi
+  unzip -oq "$archive" -d "$cache"
+  rm "$archive"
+fi
+
+bootstrap_tmp="dist/bootstrap.$$"
+handler_tmp="dist/handler.mjs.$$"
+trap 'rm -f "$bootstrap_tmp" "$handler_tmp"' EXIT
+
+cp "$cache/bootstrap" "$bootstrap_tmp"
+chmod +x "$bootstrap_tmp"
+mv -f "$bootstrap_tmp" dist/bootstrap
+cp handler.mjs "$handler_tmp"
+mv -f "$handler_tmp" dist/handler.mjs
+```
+
+The build output is `dist`, and `sst.runtime` deploys it with Lambda's `provided.al2023` runtime. `sst dev` starts `./bootstrap` against SST's local Lambda Runtime API. This release's Lambda bootstrap is a Linux x86-64 executable, so local `sst dev` is supported only on Linux x86-64. The build script requires a POSIX shell, `curl`, and `unzip`; on Windows, use WSL or another POSIX shell environment.
+
+Set the Lambda architecture to `x86_64`. Install `curl`, `unzip`, and `sha256sum` or `shasum` in the POSIX shell environment.
+
+---
+
+## 2. Add a handler
+
+Create `handler.mjs`. It returns JSON for `GET /`, rejects an empty name, and responds with 404 or 405 for unsupported paths or methods.
+
+```js title="handler.mjs"
+export function handler(event) {
+  const method = event.requestContext?.http?.method ?? event.httpMethod;
+  const path = event.rawPath ?? "/";
+
+  if (method !== "GET") {
+    return response(405, { error: "Method not allowed" }, { allow: "GET" });
+  }
+
+  if (path !== "/") {
+    return response(404, { error: "Not found" });
+  }
+
+  const name = event.queryStringParameters?.name ?? "world";
+  if (!name.trim()) {
+    return response(400, { error: "name must not be empty" });
+  }
+
+  return response(200, { message: `Hello, ${name}!` });
+}
+
+function response(statusCode, body, headers = {}) {
+  return {
+    statusCode,
+    headers: {
+      "content-type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  };
+}
+```
+
+The LLRT Lambda ZIP provides the runtime executable, not your application dependencies. Bundle and transpile JavaScript dependencies for an environment LLRT supports, and check each dependency's use of Node.js APIs. LLRT includes only specific AWS SDK v3 packages in each release binary; other dependencies must be bundled with your handler.
+
+---
+
+## 3. Deploy and test
+
+Deploy the function:
+
+```bash
+go run ../../cmd/sst deploy --stage llrt-example
+```
+
+The command prints the function URL. Try a successful request:
+
+```bash
+URL="paste-the-function-url-from-deploy-output-here"
+URL="${URL%/}"
+curl "$URL/?name=SST"
+```
+
+It returns `{"message":"Hello, SST!"}`. Requests to `/missing` return 404, `/?name=` returns 400, and a `POST /` returns 405.
+
+Lambda's custom runtime contract requires an executable file named `bootstrap` at the root of the deployment package. The LLRT Lambda archive supplies this file for the selected architecture; SST packages it with `handler.mjs` and configures the Lambda handler as `handler.handler`.
+
+## 4. Remove the app
+
+Remove the example stage when you're done:
+
+```bash
+go run ../../cmd/sst remove --stage llrt-example
+```
