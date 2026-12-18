@@ -2,6 +2,12 @@
 
 The log, newest first. The plan is [plan.md](plan.md).
 
+## 2026-12-18: `main` merged into `v5` with #442, and #442 ported
+
+- **`main` merged into `v5`** (`933fc50fa`), with #442: SST 4's `ApiGatewayV1` adds routes under an existing REST API resource with `parent`, and refuses a path that's both a `parent` and one the component creates, whichever route comes first. It changes only SST 4's component, so the merge keeps the frozen copy as it was and leaves out main's test.
+- **Ported to SST 5's `ApiGatewayRest`** (`094e6603c`): `route()` and `routeIntegration()` take `parent`, a plain `{ id, path }`; a route is named by its full path, so a move from SST 4 keeps each route and resource; the same refusal. Unlike SST 4, two parents at one path with different ids given as strings are refused ([breaking changes](../v5-rewrite/plan.md#breaking-changes-so-far)). The docs show the other app's API given in `existing.api`, which SST 5 looks up and never deletes, where SST 4's import needed `transform.api` with `retainOnDelete`. SST 4's frozen `ApiGatewayV1` takes main's change.
+- **Checked:** `tsc`, the platform suite (135 files, 4,697 tests), the API reports and the generated page. A takeover case moves an SST 4 API with routes under parents, with nothing replaced; it fails when the full-path naming is broken. No lab run.
+
 ## 2026-12-17: `main` merged into `v5`, with #422, #440 and #444, and #422 ported
 
 - **`main` merged into `v5`** (`17b511c59`, pushed), with Pulumi's plugins in the user's cache folder (#440), the Router's KeyValueStore writers taking turns with at most 12 attempts (#444), and the engine's half of #422, the NAT switch between managed and ec2: `Aws.NatAddressRelease`, which a NAT's hooks call. It conflicted only in `vpc.ts`, where it keeps SST 5's, and leaves out main's test of SST 4's.
