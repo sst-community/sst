@@ -1,0 +1,7 @@
+{
+  "name": "aws-bun-lambda-runtime",
+  "type": "module",
+  "dependencies": {
+    "sst": "file:../../sdk/js"
+  }
+}

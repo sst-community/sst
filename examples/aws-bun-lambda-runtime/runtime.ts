@@ -1,4 +1,5 @@
 import { handler } from "./handler";
+import { invocationContext } from "./context";
 
 const runtimeApi = process.env.AWS_LAMBDA_RUNTIME_API;
 if (!runtimeApi) throw new Error("AWS_LAMBDA_RUNTIME_API is not set");
@@ -12,17 +13,9 @@ while (true) {
 
   const traceId = invocation.headers.get("lambda-runtime-trace-id");
   if (traceId) process.env._X_AMZN_TRACE_ID = traceId;
-  const deadlineMs = Number(invocation.headers.get("lambda-runtime-deadline-ms"));
 
   const event = await invocation.json();
-  const context = {
-    awsRequestId: requestId,
-    functionName: process.env.AWS_LAMBDA_FUNCTION_NAME,
-    functionVersion: process.env.AWS_LAMBDA_FUNCTION_VERSION,
-    invokedFunctionArn: process.env.AWS_LAMBDA_FUNCTION_ARN,
-    memoryLimitInMB: process.env.AWS_LAMBDA_FUNCTION_MEMORY_SIZE,
-    getRemainingTimeInMillis: () => Math.max(0, deadlineMs - Date.now()),
-  };
+  const context = invocationContext(invocation.headers, requestId);
 
   let result: unknown;
   try {

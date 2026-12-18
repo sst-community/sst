@@ -33,7 +33,12 @@ export default $config({
       lambda: "provided.al2023",
       build: { command: "bun build-runtime.ts", output: ".build" },
       dev: { command: "./bootstrap" },
-      watch: ["runtime.ts", "handler.ts", "build-runtime.ts"],
+      watch: [
+        "runtime.ts",
+        "handler.ts",
+        "context.ts",
+        "build-runtime.ts",
+      ],
     });
 
     const api = new sst.aws.Function("Api", {

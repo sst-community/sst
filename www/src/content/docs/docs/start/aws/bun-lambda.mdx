@@ -24,11 +24,12 @@ Clone the SST repo and change to the example directory.
 ```bash
 git clone https://github.com/sst-community/sst.git
 cd sst/examples/aws-bun-lambda-runtime
+bun install
 ```
 
 ## 2. Deploy the function
 
-Deploy with SST. The `sst.runtime` build command runs `build-runtime.ts`, which compiles `runtime.ts` and `handler.ts` into `.build/bootstrap`.
+Deploy with SST. The `sst.runtime` build command runs `build-runtime.ts`, which compiles the runtime client, invocation context, and handler into `.build/bootstrap`.
 
 ```bash
 bunx sst deploy
