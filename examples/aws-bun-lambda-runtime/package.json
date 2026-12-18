@@ -3,5 +3,8 @@
   "type": "module",
   "dependencies": {
     "sst": "file:../../sdk/js"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
   }
 }
