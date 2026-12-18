@@ -31,6 +31,9 @@ vi.mock("../../src/components/rpc/rpc", async (importOriginal) => {
   };
 });
 
+// The call is made only under SST's CLI, which serves it
+process.env.SST_SERVER = "http://localhost:13557";
+
 // @ts-ignore
 global.$app = { name: "app", stage: "test" };
 global.$util = pulumi;
@@ -192,6 +195,21 @@ describe("ApiGatewayV1 methods the program doesn't make", () => {
       ),
     );
     warn.mockRestore();
+  });
+
+  it("doesn't call or warn without SST's CLI", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    delete process.env.SST_SERVER;
+    try {
+      deploy("Outside");
+      const t = await triggers("Outside");
+      expect(Object.keys(t)).not.toContain("sst:extraMethods");
+      expect(calls).toEqual([]);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      process.env.SST_SERVER = "http://localhost:13557";
+      warn.mockRestore();
+    }
   });
 
   it("adds nothing and warns when the CLI can't be called", async () => {

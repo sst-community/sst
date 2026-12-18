@@ -1352,8 +1352,16 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
    * the stage keeps the route without its function. The next `sst deploy` finds
    * that the route is gone from the API and makes a fresh deployment. Run
    * `sst deploy` again and wait about a minute for the stage to settle, then the
-   * path answers `403` like any path the API doesn't have. A stage left this way
-   * by an earlier version of SST needs `sst refresh` and then `sst deploy`.
+   * path answers `403` like any path the API doesn't have.
+   *
+   * A stage left this way by an earlier version of SST keeps answering `500`,
+   * since the route's methods are already gone from the API and the next deploy
+   * can't see them. Run `sst refresh` and then `sst deploy`. The refresh
+   * rewrites the stored state of the API's methods and integrations, which the
+   * deployment's triggers are made from, so the deploy makes a fresh deployment.
+   * This works once: a stage that was refreshed before has nothing new to write.
+   * If `sst diff` after the refresh doesn't show `ApiDeployment`, run
+   * `aws apigateway create-deployment --rest-api-id <id> --stage-name <stage>`.
    *
    * To find removed routes, each deploy reads the methods the API has on AWS.
    * Methods this component doesn't make, like ones made by hand or by another app
@@ -1622,6 +1630,8 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
 
       return all([api.id, region, declared]).apply(
         async ([restApiId, region, declared]) => {
+          // only SST's CLI serves the call; without it there's nothing to ask
+          if (!process.env.SST_SERVER) return undefined;
           let result: {
             methods?: {
               resourceId: string;
