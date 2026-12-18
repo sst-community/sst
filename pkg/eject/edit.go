@@ -8,6 +8,18 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 )
 
+// Edit is a stack's state, as `pulumi stack export` printed it, with what
+// the eject takes out of it taken out, and the inputs it sets set, for
+// `pulumi stack import`. Its secrets are kept as they're written, encrypted
+// or shown.
+func (sp *StackPlan) Edit(state []byte) ([]byte, error) {
+	remove := map[resource.URN]bool{}
+	for _, urn := range sp.Remove {
+		remove[urn] = true
+	}
+	return withoutResources(state, remove, sp.Inputs)
+}
+
 // withoutResources is the state, as `pulumi stack export` printed it, with
 // the resources taken out, and every reference to them: as a dependency,
 // and as what a resource is deleted with, and the inputs in set set to their

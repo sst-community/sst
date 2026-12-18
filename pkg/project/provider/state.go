@@ -218,9 +218,10 @@ func Prune(backend Home, app, stage string, retention int) error {
 	return nil
 }
 
-// Purge removes everything kept for a stage: its history, state, secrets and
-// passphrase. The history goes first: if a purge stops partway, a stage left
-// with history and no state would be refused by the guard for a missing state.
+// Purge removes everything kept for a stage: its history, state, secrets,
+// passphrase, and the record of an eject that was undone. The history goes
+// first: if a purge stops partway, a stage left with history and no state
+// would be refused by the guard for a missing state.
 func Purge(backend Home, app, stage string) error {
 	slog.Info("purging stage", "app", app, "stage", stage)
 	ctx := context.TODO()
@@ -229,7 +230,7 @@ func Purge(backend Home, app, stage string) error {
 			return err
 		}
 	}
-	for _, kind := range []string{"app", "secret"} {
+	for _, kind := range []string{"app", "secret", "ejected"} {
 		if err := removeEverything(ctx, backend, Key{Kind: kind, App: app, Stage: stage}, false); err != nil {
 			return err
 		}
@@ -454,8 +455,12 @@ type lockData struct {
 	Ignore   bool      `json:"ignore"`
 	// Tombstone marks the lock a stage on SST 5's components keeps at the key
 	// SST 4 reads, for good: SST 4 takes it as held, as its time is set.
-	Tombstone bool   `json:"tombstone,omitempty"`
-	Message   string `json:"message,omitempty"`
+	Tombstone bool `json:"tombstone,omitempty"`
+	// Ejected marks the lock an ejected stage keeps at SST 5's own key, as a
+	// tombstone too: a CLI from before sst eject takes it as held, and its
+	// `sst unlock` leaves it.
+	Ejected bool   `json:"ejected,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 // The lock SST 5 takes, and the one SST 4 takes. Every CLI since v3.0.43
@@ -488,6 +493,21 @@ func Lock(backend Home, version, command, app, stage string) (*Update, error) {
 		return nil, err
 	}
 	if err := takeLock(backend, lockKey(app, stage), data, updateID); err != nil {
+		// An ejected stage keeps its lock, which says nothing of why
+		if errors.Is(err, ErrLockExists) {
+			if ejected, readErr := GetEjected(backend, app, stage); readErr == nil && ejected != nil {
+				return nil, ejected.refusal(app, stage)
+			}
+		}
+		return nil, err
+	}
+	// Read once the lock is taken, so an eject that's writing it has finished
+	ejected, err := GetEjected(backend, app, stage)
+	if err == nil && ejected != nil {
+		err = ejected.refusal(app, stage)
+	}
+	if err != nil {
+		backend.Remove(context.TODO(), lockKey(app, stage))
 		return nil, err
 	}
 	var sst4 lockData
@@ -515,6 +535,75 @@ func Lock(backend Home, version, command, app, stage string) (*Update, error) {
 	return update, nil
 }
 
+// Ejected records that a stage was ejected to a Pulumi project by `sst
+// eject`. Its resources are the Pulumi stack's now, so SST refuses to lock
+// the stage, which keeps it from deploying, removing or refreshing it, until
+// `sst eject --undo` takes the record out.
+type Ejected struct {
+	Created time.Time `json:"created"`
+	// The Pulumi project's folder, as it was written
+	Dir string `json:"dir"`
+	// The backend its stacks are in
+	Backend string `json:"backend"`
+	// The stack the stage is now
+	Stack string `json:"stack"`
+	// Digest is of what the stack had once the stage's state was imported,
+	// which it still has if nothing has deployed it since
+	Digest string `json:"digest"`
+	// Update is the eject's own, whose lock the stage still has if the eject
+	// couldn't mark it as an ejected stage's
+	Update string `json:"update,omitempty"`
+	// Undoing is an undo that began, which may have removed the stack
+	// already
+	Undoing bool `json:"undoing,omitempty"`
+}
+
+// ejectedMessage is for whoever finds an ejected stage's lock in a home
+const ejectedMessage = "This stage was ejected to a Pulumi project by `sst eject`, and its resources are a Pulumi stack's now. This lock keeps every SST 5 CLI from deploying, removing or refreshing it, one from before `sst eject` too. Don't remove it: to give the stage back to SST, run `sst eject --undo`."
+
+func ejectedKey(app, stage string) Key { return Key{Kind: "ejected", App: app, Stage: stage} }
+
+// GetEjected is the record of the stage's eject, or nil when it wasn't ejected
+func GetEjected(backend Home, app, stage string) (*Ejected, error) {
+	var ejected Ejected
+	if err := getJSON(backend, ejectedKey(app, stage), false, &ejected); err != nil {
+		return nil, err
+	}
+	if ejected.Created.IsZero() {
+		return nil, nil
+	}
+	return &ejected, nil
+}
+
+// PutEjected records the stage's eject
+func PutEjected(backend Home, app, stage string, ejected *Ejected) error {
+	return putJSON(backend, ejectedKey(app, stage), false, ejected)
+}
+
+// RemoveEjected takes out the record of the stage's eject, and the lock an
+// ejected stage keeps. The lock goes first: with the record there, SST still
+// refuses the stage, and the undo can be run again. update is the eject's, for
+// an undo, which takes out the lock the eject took too, where it stayed, or ""
+// for an eject that's still running, which unlocks the stage itself.
+func RemoveEjected(backend Home, app, stage, update string) error {
+	var held lockData
+	if err := getJSON(backend, lockKey(app, stage), false, &held); err != nil {
+		return err
+	}
+	if held.Ejected || (update != "" && held.UpdateID == update) {
+		if err := backend.Remove(context.TODO(), lockKey(app, stage)); err != nil {
+			return err
+		}
+	}
+	// Every version of it, in a home that keeps them, as nothing reads an
+	// old one
+	return removeEverything(context.TODO(), backend, ejectedKey(app, stage), false)
+}
+
+func (e *Ejected) refusal(app, stage string) error {
+	return util.NewReadableError(nil, fmt.Sprintf("The %q stage of %s was ejected to a Pulumi project on %s, in %s, and its resources are the %q stack's in %s now, so SST doesn't deploy, remove or refresh it. Run pulumi there. To give the stage back to SST before the stack has had a deploy, run `sst eject --undo --stage %s`.", stage, app, e.Created.Format("2006-01-02"), e.Dir, e.Stack, e.Backend, stage))
+}
+
 // takeLock writes the lock at key if nothing is there
 func takeLock(backend Home, key Key, data []byte, updateID string) error {
 	err := backend.Put(context.TODO(), key, data, PutOptions{IfAbsent: true})
@@ -538,6 +627,9 @@ type StageAfter struct {
 	Moved bool
 	// Removed is a stage with nothing deployed on it any more
 	Removed bool
+	// Ejected is a stage `sst eject` moved to a Pulumi stack, whose lock
+	// stays held, for a CLI that doesn't read the record of it
+	Ejected bool
 }
 
 // Unlock releases the lock the update took. On a stage that's on SST 5's
@@ -568,6 +660,20 @@ func Unlock(backend Home, app, stage string, update *Update, after StageAfter) e
 			}
 		}
 	}
+	if after.Ejected {
+		data, marshalErr := json.Marshal(lockData{
+			Created:   time.Now(),
+			Ignore:    true,
+			Tombstone: true,
+			Ejected:   true,
+			Message:   ejectedMessage,
+		})
+		if marshalErr != nil {
+			return errors.Join(err, marshalErr)
+		}
+		// In place of the run's own, so it's never free in between
+		return errors.Join(err, backend.Put(ctx, lockKey(app, stage), data, PutOptions{}))
+	}
 	return errors.Join(err, backend.Remove(ctx, lockKey(app, stage)))
 }
 
@@ -585,9 +691,17 @@ func putTombstone(backend Home, app, stage string, opts PutOptions) error {
 }
 
 // ForceUnlock takes out a lock a run left, recording its update as one that
-// didn't finish. It leaves the tombstone, and says whether there is one.
+// didn't finish. It leaves the tombstone, and says whether there is one. It
+// refuses an ejected stage, whose lock is for good.
 func ForceUnlock(backend Home, version, app, stage string) (bool, error) {
 	slog.Info("force unlocking", "app", app, "stage", stage)
+	ejected, err := GetEjected(backend, app, stage)
+	if err != nil {
+		return false, err
+	}
+	if ejected != nil {
+		return false, ejected.refusal(app, stage)
+	}
 	tombstone := false
 	recorded := map[string]bool{}
 	for _, key := range []Key{lockKey(app, stage), sst4LockKey(app, stage)} {
@@ -595,7 +709,9 @@ func ForceUnlock(backend Home, version, app, stage string) (bool, error) {
 		if err := getJSON(backend, key, false, &lockData); err != nil {
 			return tombstone, err
 		}
-		if lockData.Tombstone {
+		// An ejected stage's, with no record of the eject, is left from an
+		// undo, and goes
+		if lockData.Tombstone && !lockData.Ejected {
 			tombstone = true
 			continue
 		}
