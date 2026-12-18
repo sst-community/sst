@@ -27,7 +27,7 @@ cd examples/aws-llrt-lambda
 bun install
 ```
 
-The example includes a `package.json` that uses the fork's local SDK package. Its custom runtime build command downloads the LLRT Lambda release archive when needed, verifies its SHA-256 digest, extracts its executable `bootstrap`, and packages it alongside your handler. This example pins LLRT `v0.10.0-beta`; update the version, download URL, and digest together when choosing a different release.
+The example includes a `package.json` that uses the fork's local SDK package. Its custom runtime build command downloads the LLRT Lambda release archive when needed, verifies its SHA-256 digest, extracts its executable `bootstrap`, and packages it alongside your handler. This example pins LLRT `v0.10.0-beta`; update the version and digest together when choosing a different release.
 
 ```ts title="sst.config.ts"
 /// <reference path="./.sst/platform/config.d.ts" />
@@ -108,9 +108,15 @@ if [ ! -x "$cache/bootstrap" ]; then
   rm "$archive"
 fi
 
-cp "$cache/bootstrap" dist/bootstrap
-chmod +x dist/bootstrap
-cp handler.mjs dist/handler.mjs
+bootstrap_tmp="dist/bootstrap.$$"
+handler_tmp="dist/handler.mjs.$$"
+trap 'rm -f "$bootstrap_tmp" "$handler_tmp"' EXIT
+
+cp "$cache/bootstrap" "$bootstrap_tmp"
+chmod +x "$bootstrap_tmp"
+mv -f "$bootstrap_tmp" dist/bootstrap
+cp handler.mjs "$handler_tmp"
+mv -f "$handler_tmp" dist/handler.mjs
 ```
 
 The build output is `dist`, and `sst.runtime` deploys it with Lambda's `provided.al2023` runtime. `sst dev` starts `./bootstrap` against SST's local Lambda Runtime API. This release's Lambda bootstrap is a Linux x86-64 executable, so local `sst dev` is supported only on Linux x86-64. The build script requires a POSIX shell, `curl`, and `unzip`; on Windows, use WSL or another POSIX shell environment.

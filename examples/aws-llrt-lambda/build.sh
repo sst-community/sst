@@ -44,6 +44,12 @@ if [ ! -x "$cache/bootstrap" ]; then
   rm "$archive"
 fi
 
-cp "$cache/bootstrap" dist/bootstrap
-chmod +x dist/bootstrap
-cp handler.mjs dist/handler.mjs
+bootstrap_tmp="dist/bootstrap.$$"
+handler_tmp="dist/handler.mjs.$$"
+trap 'rm -f "$bootstrap_tmp" "$handler_tmp"' EXIT
+
+cp "$cache/bootstrap" "$bootstrap_tmp"
+chmod +x "$bootstrap_tmp"
+mv -f "$bootstrap_tmp" dist/bootstrap
+cp handler.mjs "$handler_tmp"
+mv -f "$handler_tmp" dist/handler.mjs
