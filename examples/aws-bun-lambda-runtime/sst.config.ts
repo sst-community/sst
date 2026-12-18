@@ -1,8 +1,5 @@
 /// <reference path="./.sst/platform/config.d.ts" />
 
-const architecture = process.arch === "arm64" ? "arm64" : "x86_64";
-const bunTarget = architecture === "arm64" ? "bun-linux-arm64" : "bun-linux-x64";
-
 /**
  * ## Bun on AWS Lambda
  *
@@ -10,10 +7,14 @@ const bunTarget = architecture === "arm64" ? "bun-linux-arm64" : "bun-linux-x64"
  * `bootstrap`, then deploys it to Lambda's `provided.al2023` runtime.
  *
  * ```ts
+ * const bun = sst.runtime({
+ *   lambda: "provided.al2023",
+ *   build: { command: "bun build-runtime.ts", output: ".build" },
+ *   dev: { command: "./bootstrap" },
+ * });
+ *
  * new sst.aws.Function("Api", {
- *   runtime: "provided.al2023",
- *   architecture,
- *   bundle: build(),
+ *   runtime: bun,
  *   handler: "bootstrap",
  *   url: true,
  * });
@@ -28,11 +29,15 @@ export default $config({
     };
   },
   async run() {
-    const bundle = await build();
+    const bun = sst.runtime({
+      lambda: "provided.al2023",
+      build: { command: "bun build-runtime.ts", output: ".build" },
+      dev: { command: "./bootstrap" },
+      watch: ["runtime.ts", "handler.ts", "build-runtime.ts"],
+    });
+
     const api = new sst.aws.Function("Api", {
-      runtime: "provided.al2023",
-      architecture,
-      bundle,
+      runtime: bun,
       handler: "bootstrap",
       url: true,
     });
@@ -40,26 +45,3 @@ export default $config({
     return { url: api.url };
   },
 });
-
-async function build() {
-  const { chmodSync, mkdirSync } = await import("node:fs");
-  const { execFileSync } = await import("node:child_process");
-  const { join } = await import("node:path");
-  const bundle = join(import.meta.dirname, ".build");
-  const bootstrap = join(bundle, "bootstrap");
-  mkdirSync(bundle, { recursive: true });
-  execFileSync(
-    "bun",
-    [
-      "build",
-      "--compile",
-      `--target=${bunTarget}`,
-      "runtime.ts",
-      "--outfile",
-      bootstrap,
-    ],
-    { stdio: "inherit" },
-  );
-  chmodSync(bootstrap, 0o755);
-  return bundle;
-}

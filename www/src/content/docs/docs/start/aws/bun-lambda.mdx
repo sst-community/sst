@@ -15,7 +15,7 @@ Before you get started, install [Bun](https://bun.sh/docs/installation) and [con
 
 Lambda doesn't provide a managed Bun runtime. Its [custom runtime interface](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html) lets you bring a language runtime, an executable named `bootstrap`, and a runtime interface client (RIC). The RIC polls the Lambda Runtime API for invocation events, calls your handler, and reports its response or error.
 
-This example compiles the Bun runtime and RIC into one Linux executable named `bootstrap`. SST builds it for the machine's architecture and deploys it to the `provided.al2023` runtime. The handler handles the HTTP event format used by a Lambda Function URL.
+This example compiles the Bun runtime and RIC into one executable named `bootstrap`. It uses [`sst.runtime`](/docs/custom-runtimes/) to configure the build command, the `provided.al2023` Lambda runtime, and the command for `sst dev`. The build script targets Linux and the function's architecture for deploys; for `sst dev`, it builds a native executable. Both commands run the same Runtime API client. The handler handles the HTTP event format used by a Lambda Function URL.
 
 ## 1. Get the example
 
@@ -28,7 +28,7 @@ cd sst/examples/aws-bun-lambda-runtime
 
 ## 2. Deploy the function
 
-Deploy with SST. During deployment, the config compiles `runtime.ts` and `handler.ts` into `.build/bootstrap`.
+Deploy with SST. The `sst.runtime` build command runs `build-runtime.ts`, which compiles `runtime.ts` and `handler.ts` into `.build/bootstrap`.
 
 ```bash
 bunx sst deploy
