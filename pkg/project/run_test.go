@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -263,5 +264,43 @@ func TestWithUnreportedFailure(t *testing.T) {
 				t.Errorf("got errors=%+v finished=%t, want errors=%+v finished=%t", got, finished, c.want, c.wantFinished)
 			}
 		})
+	}
+}
+
+// The CLI cancels its context with ErrInterrupted on Ctrl-C, and with no cause
+// when its local server exits. A run that fails after its summary while the
+// server exits is a failure: it gets the fallback error, not "Interrupted".
+func TestOnlyAnInterruptKeepsAFailedRunInterrupted(t *testing.T) {
+	fallback := []Error{{
+		Message: "Pulumi exited with code 1 without a structured error.",
+		Help:    []string{"For more details, check .sst/log/pulumi.log and .sst/log/pulumi.err.log."},
+	}}
+
+	serverExit, cancel := context.WithCancelCause(context.Background())
+	cancel(nil)
+	run, stop := context.WithCancel(serverExit)
+	defer stop()
+	if interrupted(run) {
+		t.Error("a context cancelled when the local server exits counts as an interrupt")
+	}
+	got, finished := withUnreportedFailure(nil, 1, true, false, interrupted(run))
+	if !reflect.DeepEqual(got, fallback) || !finished {
+		t.Errorf("server exit: got errors=%+v finished=%t, want the fallback error and finished", got, finished)
+	}
+
+	interrupt, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrInterrupted)
+	run, stop = context.WithCancel(interrupt)
+	defer stop()
+	if !interrupted(run) {
+		t.Error("a context cancelled by an interrupt doesn't count as one")
+	}
+	got, finished = withUnreportedFailure(nil, 1, true, false, interrupted(run))
+	if len(got) != 0 || finished {
+		t.Errorf("interrupt: got errors=%+v finished=%t, want no errors and not finished", got, finished)
+	}
+
+	if interrupted(context.Background()) {
+		t.Error("a context that isn't cancelled counts as an interrupt")
 	}
 }
