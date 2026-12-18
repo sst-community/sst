@@ -95,7 +95,7 @@ chmod +x dist/bootstrap
 cp handler.mjs dist/handler.mjs
 ```
 
-The build output is `dist`, and `sst.runtime` deploys it with Lambda's `provided.al2023` runtime. `sst dev` starts `./bootstrap` against SST's local Lambda Runtime API. This release's Lambda bootstrap is a Linux x86-64 executable, so local `sst dev` is supported only on Linux x86-64; deploying the x86-64 function from other host platforms is supported.
+The build output is `dist`, and `sst.runtime` deploys it with Lambda's `provided.al2023` runtime. `sst dev` starts `./bootstrap` against SST's local Lambda Runtime API. This release's Lambda bootstrap is a Linux x86-64 executable, so local `sst dev` is supported only on Linux x86-64. The build script requires a POSIX shell, `curl`, and `unzip`; on Windows, use WSL or another POSIX shell environment.
 
 Set the Lambda architecture to `x86_64`. Install `curl`, `unzip`, and the [SST CLI](/docs/reference/cli) before deploying.
 

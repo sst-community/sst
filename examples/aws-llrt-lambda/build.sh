@@ -3,7 +3,7 @@ set -eu
 
 llrt_version=v0.10.0-beta
 
-if [ "$SST_ARCHITECTURE" != "x86_64" ]; then
+if [ "${SST_ARCHITECTURE:-}" != "x86_64" ]; then
   echo "This example packages LLRT's x86-64 Lambda runtime; set architecture to x86_64." >&2
   exit 1
 fi
