@@ -16,4 +16,13 @@ describe("Lambda invocation context", () => {
       "arn:aws:lambda:us-east-1:account:function:example",
     );
   });
+
+  it("returns zero when the deadline header is invalid", () => {
+    const context = invocationContext(
+      new Headers({ "lambda-runtime-deadline-ms": "not-a-number" }),
+      "request-id",
+    );
+
+    expect(context.getRemainingTimeInMillis()).toBe(0);
+  });
 });

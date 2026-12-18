@@ -14,6 +14,9 @@ export function invocationContext(
     invokedFunctionArn:
       headers.get("lambda-runtime-invoked-function-arn") ?? undefined,
     memoryLimitInMB: env.AWS_LAMBDA_FUNCTION_MEMORY_SIZE,
-    getRemainingTimeInMillis: () => Math.max(0, deadlineMs - Date.now()),
+    getRemainingTimeInMillis: () => {
+      const remaining = deadlineMs - Date.now();
+      return Number.isFinite(remaining) ? Math.max(0, remaining) : 0;
+    },
   };
 }

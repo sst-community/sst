@@ -14,11 +14,16 @@ while (true) {
   const traceId = invocation.headers.get("lambda-runtime-trace-id");
   if (traceId) process.env._X_AMZN_TRACE_ID = traceId;
 
-  let result: unknown;
+  let responseBody: string;
   try {
     const event = await invocation.json();
     const context = invocationContext(invocation.headers, requestId);
-    result = await handler(event, context);
+    const result = await handler(event, context);
+    const serializedResult = JSON.stringify(result);
+    if (serializedResult === undefined) {
+      throw new Error("Lambda handler returned a non-serializable result");
+    }
+    responseBody = serializedResult;
   } catch (cause) {
     const error = cause instanceof Error ? cause : new Error(String(cause));
     const response = await fetch(`${runtimeUrl}/invocation/${requestId}/error`, {
@@ -40,7 +45,7 @@ while (true) {
   const response = await fetch(`${runtimeUrl}/invocation/${requestId}/response`, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(result),
+    body: responseBody,
   });
   if (!response.ok) throw new Error(`Lambda runtime rejected invocation response: ${response.status}`);
 }
