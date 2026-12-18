@@ -29,7 +29,7 @@ cd examples/aws-bun-lambda-runtime
 bun install
 ```
 
-The example's `package.json` points to the fork's local SDK package. The commands below use the repository's Go CLI directly, so they run the fork's source rather than relying on an installed `sst` binary.
+The example's `package.json` includes `@types/bun` for editor and type-checker support. The commands below use the repository's Go CLI directly, so they run the fork's source rather than relying on an installed `sst` binary.
 
 ## 2. Run locally
 

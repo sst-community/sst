@@ -8,6 +8,11 @@ const runtimeUrl = `http://${runtimeApi}/2018-06-01/runtime`;
 
 while (true) {
   const invocation = await fetch(`${runtimeUrl}/invocation/next`);
+  if (!invocation.ok) {
+    throw new Error(
+      `Lambda runtime rejected invocation poll: ${invocation.status}`,
+    );
+  }
   const requestId = invocation.headers.get("lambda-runtime-aws-request-id");
   if (!requestId) throw new Error("Lambda invocation did not include a request ID");
 
