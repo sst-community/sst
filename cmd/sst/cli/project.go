@@ -75,14 +75,14 @@ func (c *Cli) Discover() (string, error) {
 	return match, nil
 }
 
-// hasSSTConfig is whether there's an sst.config.ts up from the working
-// folder
 // IsSSTApp is whether the command runs in an SST app's folder, one with an
 // sst.config.ts there or above
 func (c *Cli) IsSSTApp() bool {
 	return hasSSTConfig()
 }
 
+// hasSSTConfig is whether there's an sst.config.ts up from the working
+// folder
 func hasSSTConfig() bool {
 	cwd, err := os.Getwd()
 	if err != nil {

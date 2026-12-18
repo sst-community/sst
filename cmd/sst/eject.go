@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -128,6 +129,9 @@ var CmdEject = &cli.Command{
 		if !c.IsPulumiProgram() && c.IsSSTApp() {
 			return ejectApp(c)
 		}
+		if !c.IsPulumiProgram() {
+			return util.NewReadableError(nil, "sst eject is for an SST app, or a Pulumi program that uses SST's components, run in its folder, and there's no sst.config.ts or Pulumi.yaml here or above.")
+		}
 		for _, flag := range []string{"stages", "out", "backend", "secrets-provider"} {
 			if c.String(flag) != "" {
 				return util.NewReadableError(nil, "--"+flag+" is for an SST app. In a Pulumi program, sst eject ejects every stack together, beside Pulumi.yaml.")
@@ -138,9 +142,6 @@ var CmdEject = &cli.Command{
 		}
 		if c.Bool("undo") {
 			return util.NewReadableError(nil, "--undo is for an SST app. In a Pulumi program, sst eject says how to put each stack's state back.")
-		}
-		if !c.IsPulumiProgram() {
-			return util.NewReadableError(nil, "sst eject is for a Pulumi program that uses SST's components, run in its folder, and there's no Pulumi.yaml here or above.")
 		}
 		cfgPath := c.String("config")
 		if cfgPath == "" {
@@ -167,6 +168,9 @@ func ejectApp(c *cli.Cli) error {
 			if stage = strings.TrimSpace(stage); stage != "" && !slices.Contains(stages, stage) {
 				stages = append(stages, stage)
 			}
+		}
+		if len(stages) == 0 {
+			return util.NewReadableError(nil, "--stages names no stage. Name them separated by commas, like --stages production,staging.")
 		}
 	}
 	if c.Bool("undo") {
@@ -201,7 +205,8 @@ func ejectApp(c *cli.Cli) error {
 				// The bucket of a region the app's provider isn't in, as for
 				// a function given a provider of another region
 				in := client
-				if location, err := client.GetBucketLocation(ctx, &s3.GetBucketLocationInput{Bucket: &bucket}); err == nil {
+				location, locationErr := client.GetBucketLocation(ctx, &s3.GetBucketLocationInput{Bucket: &bucket})
+				if locationErr == nil {
 					region := string(location.LocationConstraint)
 					if region == "" {
 						region = "us-east-1"
@@ -212,6 +217,9 @@ func ejectApp(c *cli.Cli) error {
 				}
 				result, err := in.GetObject(ctx, &s3.GetObjectInput{Bucket: &bucket, Key: &key})
 				if err != nil {
+					if locationErr != nil {
+						err = fmt.Errorf("%w (and the bucket's region couldn't be read: %v)", err, locationErr)
+					}
 					return nil, err
 				}
 				defer result.Body.Close()
