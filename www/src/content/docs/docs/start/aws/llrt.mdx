@@ -23,12 +23,10 @@ Create a project directory and add an `sst.config.ts` file:
 mkdir aws-llrt-lambda && cd aws-llrt-lambda
 ```
 
-The config downloads the LLRT Lambda release archive when needed, extracts its executable `bootstrap`, and packages that alongside your handler. The example pins LLRT `v0.10.0-beta`; update the version and download URL together when choosing a different release.
+The custom runtime's build command downloads the LLRT Lambda release archive when needed, extracts its executable `bootstrap`, and packages it alongside your handler. This example pins LLRT `v0.10.0-beta`; update the version and download URL together when choosing a different release.
 
 ```ts title="sst.config.ts"
 /// <reference path="./.sst/platform/config.d.ts" />
-
-const llrtVersion = "v0.10.0-beta";
 
 export default $config({
   app(input) {
@@ -39,47 +37,67 @@ export default $config({
     };
   },
   async run() {
+    const llrt = sst.runtime({
+      lambda: "provided.al2023",
+      build: { command: "sh build.sh", output: "dist" },
+      dev: { command: "./bootstrap" },
+      watch: ["build.sh", "handler.mjs"],
+    });
     const fn = new sst.aws.Function("Hello", {
-      runtime: "provided.al2023",
+      runtime: llrt,
       architecture: "x86_64",
       handler: "handler.handler",
-      bundle: build(),
       url: true,
     });
 
     return { url: fn.url };
   },
 });
-
-function build() {
-  const { execFileSync } = require("node:child_process");
-  const { copyFileSync, existsSync, mkdirSync, rmSync } = require("node:fs");
-  const directory = `.sst/llrt-${llrtVersion}-x64`;
-  const bootstrap = `${directory}/bootstrap`;
-  mkdirSync(directory, { recursive: true });
-
-  if (!existsSync(bootstrap)) {
-    const archive = `${directory}/llrt-lambda-x64.zip`;
-    execFileSync(
-      "curl",
-      [
-        "-fsSL",
-        `https://github.com/awslabs/llrt/releases/download/${llrtVersion}/llrt-lambda-x64.zip`,
-        "-o",
-        archive,
-      ],
-      { stdio: "inherit" },
-    );
-    execFileSync("unzip", ["-oq", archive, "-d", directory]);
-    rmSync(archive);
-  }
-
-  copyFileSync("handler.mjs", `${directory}/handler.mjs`);
-  return directory;
-}
 ```
 
-This uses the x86-64 LLRT binary and sets the Lambda architecture to `x86_64`. Install `curl`, `unzip`, and the [SST CLI](/docs/reference/cli) before deploying.
+Add `build.sh`. SST runs this command for both deploys and `sst dev`, with `SST_BUILD` set to `deploy` or `dev`.
+
+```sh title="build.sh"
+#!/bin/sh
+set -eu
+
+llrt_version=v0.10.0-beta
+
+if [ "$SST_ARCHITECTURE" != "x86_64" ]; then
+  echo "This example packages LLRT's x86-64 Lambda runtime; set architecture to x86_64." >&2
+  exit 1
+fi
+
+if [ "$SST_BUILD" = "dev" ]; then
+  case "$(uname -s):$(uname -m)" in
+    Linux:x86_64|Linux:amd64) ;;
+    *)
+      echo "LLRT's Lambda bootstrap can run in sst dev only on Linux x86-64." >&2
+      exit 1
+      ;;
+  esac
+fi
+
+cache=".sst/llrt-${llrt_version}-x64"
+archive="${cache}.zip"
+mkdir -p "$cache" dist
+
+if [ ! -x "$cache/bootstrap" ]; then
+  curl -fsSL \
+    "https://github.com/awslabs/llrt/releases/download/${llrt_version}/llrt-lambda-x64.zip" \
+    -o "$archive"
+  unzip -oq "$archive" -d "$cache"
+  rm "$archive"
+fi
+
+cp "$cache/bootstrap" dist/bootstrap
+chmod +x dist/bootstrap
+cp handler.mjs dist/handler.mjs
+```
+
+The build output is `dist`, and `sst.runtime` deploys it with Lambda's `provided.al2023` runtime. `sst dev` starts `./bootstrap` against SST's local Lambda Runtime API. This release's Lambda bootstrap is a Linux x86-64 executable, so local `sst dev` is supported only on Linux x86-64; deploying the x86-64 function from other host platforms is supported.
+
+Set the Lambda architecture to `x86_64`. Install `curl`, `unzip`, and the [SST CLI](/docs/reference/cli) before deploying.
 
 ---
 
