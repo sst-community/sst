@@ -1,0 +1,7 @@
+{
+  "name": "aws-bun-lambda-runtime",
+  "type": "module",
+  "devDependencies": {
+    "@types/bun": "latest"
+  }
+}

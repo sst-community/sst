@@ -17,6 +17,7 @@ const sidebar = [
     collapsed: true,
     items: [
       { label: "Bun", slug: "docs/start/aws/bun" },
+      { label: "Bun Lambda", slug: "docs/start/aws/bun-lambda" },
       { label: "Nuxt", slug: "docs/start/aws/nuxt" },
       { label: "Solid", slug: "docs/start/aws/solid" },
       { label: "Auth", slug: "docs/start/aws/auth" },
