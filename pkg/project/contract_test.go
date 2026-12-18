@@ -256,11 +256,12 @@ type rpcProbe struct{}
 func (rpcProbe) Call(input *struct{}, output *struct{}) error { return nil }
 
 // SST 5's components call what the program contract serves, which includes
-// the Vpc's NAT address release, as SST 4's contract serves it
+// the Vpc's NAT address release and the ApiGatewayV1's method list, as SST 4's
+// contract serves them
 func TestProgramContractRegisterRPC(t *testing.T) {
 	server := rpc.NewServer()
 	programContract{}.RegisterRPC(context.Background(), &Project{}, server)
-	for _, name := range []string{"Provider.Aws", "Move", "Aws.NatAddressRelease"} {
+	for _, name := range []string{"Provider.Aws", "Move", "Aws.NatAddressRelease", "Aws.ApiGatewayMethods"} {
 		if err := server.RegisterName(name, rpcProbe{}); err == nil {
 			t.Errorf("%v isn't served", name)
 		}

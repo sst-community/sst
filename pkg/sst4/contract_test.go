@@ -405,6 +405,7 @@ func TestRegisterRPC(t *testing.T) {
 		"Resource.Vercel.DnsRecord",
 		"Provider.Aws",
 		"Aws.NatAddressRelease",
+		"Aws.ApiGatewayMethods",
 	} {
 		if err := server.RegisterName(name, probe{}); err == nil {
 			t.Errorf("%v isn't served", name)

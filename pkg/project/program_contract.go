@@ -47,14 +47,15 @@ func (programContract) Define(p *Project, input *StackInput, state StageState) (
 // RegisterRPC registers the program contract's calls only an SST app's
 // program makes: Provider.Aws, for SST's bootstrap in a region, Move, while a
 // stage moves to new components, and Aws.NatAddressRelease, which the Vpc's
-// hooks call to free its NAT Elastic IPs when its `nat` switches, as SST 4's
-// contract serves it.
+// hooks call to free its NAT Elastic IPs when its `nat` switches, and
+// Aws.ApiGatewayMethods, which the ApiGatewayV1 component reads its REST API's
+// methods with, as SST 4's contract serves them.
 func (programContract) RegisterRPC(ctx context.Context, p *Project, server *rpc.Server) {
 	server.RegisterName("Provider.Aws", &awsContract{project: p})
 	server.RegisterName("Move", &moveContract{})
-	server.RegisterName("Aws.NatAddressRelease", &resource.NatAddressRelease{
-		AwsResource: resource.NewAwsResource(ctx, p.awsConfig),
-	})
+	shared := resource.NewAwsResource(ctx, p.awsConfig)
+	server.RegisterName("Aws.NatAddressRelease", &resource.NatAddressRelease{AwsResource: shared})
+	server.RegisterName("Aws.ApiGatewayMethods", &resource.ApiGatewayMethods{AwsResource: shared})
 }
 
 func (programContract) HoldsProviderMajors() bool { return true }
