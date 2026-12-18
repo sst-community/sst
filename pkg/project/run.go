@@ -791,9 +791,16 @@ loop:
 		if data, err := os.ReadFile(pulumiStderr.Name()); err == nil {
 			errors = withCorruptedState(errors, string(data))
 		}
-		// A post-summary failure bypasses the stderr fallback above.
+		// A post-summary failure bypasses the stderr fallback above. Cancellation
+		// can still produce a summary, so preserve the interrupted state.
 		policyFailure := hasPolicyViolations || (hasPolicyFlag && !hasPolicyEvents)
-		errors = withUnreportedFailure(errors, cmd.ProcessState.ExitCode(), finished, policyFailure)
+		errors, finished = withUnreportedFailure(
+			errors,
+			cmd.ProcessState.ExitCode(),
+			finished,
+			policyFailure,
+			ctx.Err() != nil,
+		)
 	}
 
 	if journaled != nil {
@@ -1020,12 +1027,15 @@ func withCorruptedState(errors []Error, stderr string) []Error {
 	return append(errors, corrupted)
 }
 
-func withUnreportedFailure(errors []Error, exitCode int, finished, policyFailure bool) []Error {
+func withUnreportedFailure(errors []Error, exitCode int, finished, policyFailure, cancelled bool) ([]Error, bool) {
+	if cancelled {
+		finished = false
+	}
 	if exitCode <= 0 || !finished || policyFailure || len(errors) > 0 {
-		return errors
+		return errors, finished
 	}
 	return append(errors, Error{
 		Message: fmt.Sprintf("Pulumi exited with code %d without a structured error.", exitCode),
-		Help:    []string{"For more details, check .sst/log/pulumi.log."},
-	})
+		Help:    []string{"For more details, check .sst/log/pulumi.log and .sst/log/pulumi.err.log."},
+	}), finished
 }

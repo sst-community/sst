@@ -227,29 +227,40 @@ func TestWithUnreportedFailure(t *testing.T) {
 		exitCode      int
 		finished      bool
 		policyFailure bool
+		cancelled     bool
 		want          []Error
+		wantFinished  bool
 	}{
-		{"successful run", nil, 0, true, false, nil},
-		{"structured error", []Error{diagnostic}, 1, true, false, []Error{diagnostic}},
-		{"interrupted run", nil, 1, false, false, nil},
-		{"policy failure", nil, 1, true, true, nil},
+		{"successful run", nil, 0, true, false, false, nil, true},
+		{"structured error", []Error{diagnostic}, 1, true, false, false, []Error{diagnostic}, true},
+		{"interrupted run", nil, 1, false, false, true, nil, false},
+		{"cancelled after summary", nil, 1, true, false, true, nil, false},
+		{"policy failure", nil, 1, true, true, false, nil, true},
 		{
 			"failed run without diagnostic",
 			nil,
 			1,
 			true,
 			false,
+			false,
 			[]Error{{
 				Message: "Pulumi exited with code 1 without a structured error.",
-				Help:    []string{"For more details, check .sst/log/pulumi.log."},
+				Help:    []string{"For more details, check .sst/log/pulumi.log and .sst/log/pulumi.err.log."},
 			}},
+			true,
 		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := withUnreportedFailure(c.errors, c.exitCode, c.finished, c.policyFailure)
-			if !reflect.DeepEqual(got, c.want) {
-				t.Errorf("got %+v, want %+v", got, c.want)
+			got, finished := withUnreportedFailure(
+				c.errors,
+				c.exitCode,
+				c.finished,
+				c.policyFailure,
+				c.cancelled,
+			)
+			if !reflect.DeepEqual(got, c.want) || finished != c.wantFinished {
+				t.Errorf("got errors=%+v finished=%t, want errors=%+v finished=%t", got, finished, c.want, c.wantFinished)
 			}
 		})
 	}
