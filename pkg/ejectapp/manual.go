@@ -87,7 +87,7 @@ func (e *Ejection) manual() []string {
 		items = append(items, text)
 	}
 	if kept := e.keptList(); len(kept) > 0 {
-		items = append(items, "What sst eject couldn't write is protected in the state, so a deploy that would delete it fails. Bring its code over from sst.config.ts, then run `pulumi state unprotect <urn>` on each:\n"+bullets(kept))
+		items = append(items, "What sst eject couldn't write is protected in the state, so a deploy that would delete it fails. Bring its code over from sst.config.ts, then run `pulumi state unprotect <urn>` on each. That changes the stack's state, so `sst eject --undo` is refused after it:\n"+bullets(kept))
 	}
 	if len(e.Plan.Takes) > 0 {
 		items = append(items, "ejected() takes what the app made itself that sst eject doesn't write, and index.ts doesn't compile until it's given. Bring each over from sst.config.ts, and give it to ejected() in index.ts:\n"+bullets(e.Plan.Takes))
@@ -123,7 +123,7 @@ func (e *Ejection) manual() []string {
 		items = append(items, "Each Node.js function keeps the code SST last built. To change its code, switch it to nodeBuild(), as the comment above it in "+eject.ModuleFile+" says:\n"+bullets(builds))
 	}
 	if len(prebuilt) > 0 {
-		items = append(items, "These functions keep the code they were last deployed with: a site's, built by its framework, one with a `bundle`, which the app builds itself, or one that isn't on Node.js. To change it, build it yourself, like the site's build, and point the function at the build:\n"+bullets(prebuilt))
+		items = append(items, "These functions keep the code they were last deployed with: a site's, built by its framework, one with a `bundle`, which the app builds itself, one of SST's own, like a Router's edge signing function, or one that isn't on Node.js. To change it, build it yourself, like the site's build, and point the function at the build:\n"+bullets(prebuilt))
 	}
 	var files, routes, secrets []string
 	for _, sp := range e.Plan.Stacks {

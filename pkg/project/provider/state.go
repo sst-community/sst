@@ -550,6 +550,9 @@ type Ejected struct {
 	// Digest is of what the stack had once the stage's state was imported,
 	// which it still has if nothing has deployed it since
 	Digest string `json:"digest"`
+	// Update is the eject's own, whose lock the stage still has if the eject
+	// couldn't mark it as an ejected stage's
+	Update string `json:"update,omitempty"`
 	// Undoing is an undo that began, which may have removed the stack
 	// already
 	Undoing bool `json:"undoing,omitempty"`
@@ -579,13 +582,15 @@ func PutEjected(backend Home, app, stage string, ejected *Ejected) error {
 
 // RemoveEjected takes out the record of the stage's eject, and the lock an
 // ejected stage keeps. The lock goes first: with the record there, SST still
-// refuses the stage, and the undo can be run again.
-func RemoveEjected(backend Home, app, stage string) error {
+// refuses the stage, and the undo can be run again. update is the eject's, for
+// an undo, which takes out the lock the eject took too, where it stayed, or ""
+// for an eject that's still running, which unlocks the stage itself.
+func RemoveEjected(backend Home, app, stage, update string) error {
 	var held lockData
 	if err := getJSON(backend, lockKey(app, stage), false, &held); err != nil {
 		return err
 	}
-	if held.Ejected {
+	if held.Ejected || (update != "" && held.UpdateID == update) {
 		if err := backend.Remove(context.TODO(), lockKey(app, stage)); err != nil {
 			return err
 		}

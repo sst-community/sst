@@ -3,11 +3,16 @@ package ejectapp
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/sst/sst/v3/pkg/eject"
 	"github.com/sst/sst/v3/pkg/project/provider"
 )
 
@@ -242,7 +247,7 @@ func TestAccountOf(t *testing.T) {
 // A stack of the app's that's there already isn't the eject's to remove
 func TestEjectLeavesAStackThatsThere(t *testing.T) {
 	home, opts, pulumi := ejectedStage(t)
-	if err := provider.RemoveEjected(home, "shop", "dev"); err != nil {
+	if err := provider.RemoveEjected(home, "shop", "dev", ""); err != nil {
 		t.Fatal(err)
 	}
 	opts.Dir = filepath.Join(opts.Root, "again")
@@ -252,5 +257,125 @@ func TestEjectLeavesAStackThatsThere(t *testing.T) {
 	}
 	if exists, err := pulumi.exists("dev"); err != nil || !exists {
 		t.Errorf("the stack that was there is gone: %v", err)
+	}
+}
+
+// The provider SST makes for a region, as for a Router's edge signing
+// function, is limited to the account too, as the state has the stack's AWS
+// config: as JSON, which the module's regionProvider() gives it again
+func TestARegionsProviderIsLimitedToTheAccount(t *testing.T) {
+	if _, err := findPulumi(); err != nil {
+		t.Skip("no pulumi on the PATH, or installed by SST")
+	}
+	const provided = "urn:pulumi:dev::shop::pulumi:providers:aws::AwsProvider.sst.us-east-1"
+	stack := resource.URN("urn:pulumi:dev::shop::pulumi:pulumi:Stack::shop-dev")
+	router := resource.URN("urn:pulumi:dev::shop::sst:aws:Router::Cdn")
+	home := provider.NewLocalHomeAt(t.TempDir())
+	config := map[string]any{"region": "us-east-1", "defaultTags": `{"tags":{"sst:app":"shop"}}`, "version": "7.54.0"}
+	role := map[string]any{"name": "shop-dev-CdnEdgeRole", "assumeRolePolicy": "{}"}
+	putStage(t, home, "shop", "dev", true,
+		apitype.ResourceV3{URN: provided, Custom: true, ID: "0e57", Type: "pulumi:providers:aws", Parent: stack, Inputs: config, Outputs: config},
+		apitype.ResourceV3{URN: router, Type: "sst:aws:Router", Parent: stack},
+		apitype.ResourceV3{URN: "urn:pulumi:dev::shop::sst:aws:Router$aws:iam/role:Role::CdnEdgeFunctionRole", Custom: true, ID: "shop-dev-CdnEdgeRole", Type: "aws:iam/role:Role", Parent: router, Provider: provided + "::0e57",
+			Inputs: role, Outputs: map[string]any{"name": "shop-dev-CdnEdgeRole", "arn": "arn:aws:iam::123456789012:role/shop-dev-CdnEdgeRole"}},
+	)
+	root := appRoot(t)
+	t.Setenv("PULUMI_CONFIG_PASSPHRASE", "the stacks' own")
+	opts := Options{App: "shop", Stages: []string{"dev"}, Root: root, Dir: filepath.Join(root, "pulumi"), Backend: "file://" + t.TempDir(), Date: "2026-12-05"}
+	if err := Eject(context.Background(), home, "test", opts, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	cli, _ := findPulumi()
+	state, err := runner{cli: cli, dir: opts.Dir, backend: opts.Backend}.run(nil, "stack", "export", "--stack", "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources, err := readResources(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range resources {
+		if r.URN != provided {
+			continue
+		}
+		found = true
+		for _, fields := range []map[string]any{r.Inputs, r.Outputs} {
+			if fields[allowedAccounts] != `["123456789012"]` || fields["defaultTags"] != config["defaultTags"] {
+				t.Errorf("the region's provider has %v", fields)
+			}
+		}
+	}
+	if !found {
+		t.Error("the region's provider isn't in the state")
+	}
+	module, _ := os.ReadFile(filepath.Join(opts.Dir, "sst-ejected.ts"))
+	if !strings.Contains(string(module), `regionProvider("us-east-1")`) {
+		t.Errorf("the module doesn't make the region's provider:\n%s", module)
+	}
+}
+
+// Secrets set a few at a time are all there, as they were given, beside what
+// the config had
+func TestSetConfigKeepsEverySecret(t *testing.T) {
+	_, _, pulumi := ejectedStage(t)
+	settings := []eject.Setting{{Key: "sst-ejected:plain", Value: "0123"}}
+	for i := range 20 {
+		settings = append(settings, eject.Setting{Key: fmt.Sprintf("sst-ejected:Fn%d.env", i), Value: fmt.Sprintf("{\"KEY\":\"hunter%d\\n\"}", i), Secret: true})
+	}
+	read := func() map[string]struct {
+		Value  string `json:"value"`
+		Secret bool   `json:"secret"`
+	} {
+		data, err := pulumi.run(nil, "config", "--show-secrets", "--json", "--stack", "dev")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config map[string]struct {
+			Value  string `json:"value"`
+			Secret bool   `json:"secret"`
+		}
+		if err := json.Unmarshal(data, &config); err != nil {
+			t.Fatal(err)
+		}
+		return config
+	}
+	before := read()
+	if err := pulumi.setConfig("dev", settings); err != nil {
+		t.Fatal(err)
+	}
+	after := read()
+	if len(after) != len(before)+len(settings) {
+		t.Errorf("%d values, from %d and %d", len(after), len(before), len(settings))
+	}
+	for key, value := range before {
+		if after[key] != value {
+			t.Errorf("%s was %+v, and is %+v", key, value, after[key])
+		}
+	}
+	for _, setting := range settings {
+		if got := after[setting.Key]; got.Value != setting.Value || got.Secret != setting.Secret {
+			t.Errorf("%s is %+v, want %+v", setting.Key, got, setting)
+		}
+	}
+	file, _ := os.ReadFile(filepath.Join(pulumi.dir, "Pulumi.dev.yaml"))
+	if strings.Contains(string(file), "hunter") {
+		t.Errorf("a secret isn't encrypted:\n%s", file)
+	}
+}
+
+// A stack moved to another backend, and deployed there, leaves the old one as
+// the eject made it
+func TestUndoRefusesAStackThatMoved(t *testing.T) {
+	home, opts, pulumi := ejectedStage(t)
+	if err := os.WriteFile(filepath.Join(opts.Dir, ProjectFile), []byte(projectYAML("shop", "s3://elsewhere")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := Undo(context.Background(), home, "shop", []string{"dev"}, false, &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "s3://elsewhere") {
+		t.Fatalf("got %v", err)
+	}
+	if exists, err := pulumi.exists("dev"); err != nil || !exists {
+		t.Errorf("the refused undo removed the stack: %v", err)
 	}
 }

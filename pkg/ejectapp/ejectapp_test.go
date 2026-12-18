@@ -31,8 +31,8 @@ func homeWithStage(t *testing.T, app, stage string) provider.Home {
 }
 
 // putStage puts the stage in the home, with the marker of SST 5's components
-// when it's on them
-func putStage(t *testing.T, home provider.Home, app, stage string, moved bool) {
+// when it's on them, and more resources
+func putStage(t *testing.T, home provider.Home, app, stage string, moved bool, more ...apitype.ResourceV3) {
 	t.Helper()
 	ctx := context.Background()
 	// state.Decrypt sets it, and it's put back after the test
@@ -56,6 +56,7 @@ func putStage(t *testing.T, home provider.Home, app, stage string, moved bool) {
 			Parent: deployment.Resources[0].URN,
 		})
 	}
+	deployment.Resources = append(deployment.Resources, more...)
 	// Its secrets are in plaintext, which needs no secrets provider to read
 	deployment.SecretsProviders = nil
 	snapshot, err := stack.DeserializeDeploymentV3(ctx, deployment, b64.Base64SecretsProvider)

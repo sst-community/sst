@@ -197,12 +197,12 @@ func Eject(ctx context.Context, home provider.Home, version string, opts Options
 	now := time.Now()
 	var recorded []string
 	for _, sp := range e.Plan.Stacks {
-		err := provider.PutEjected(home, opts.App, sp.Name, &provider.Ejected{Created: now, Dir: opts.Dir, Backend: opts.Backend, Stack: sp.Name, Digest: digests[sp.Name]})
+		err := provider.PutEjected(home, opts.App, sp.Name, &provider.Ejected{Created: now, Dir: opts.Dir, Backend: opts.Backend, Stack: sp.Name, Digest: digests[sp.Name], Update: updates[sp.Name].ID})
 		if err != nil {
 			// This one's too, as it may have landed without its answer
 			cause := fmt.Errorf("Could not record the %q stage as ejected: %w", sp.Name, err)
 			for _, stage := range append(recorded, sp.Name) {
-				if err := provider.RemoveEjected(home, opts.App, stage); err != nil {
+				if err := provider.RemoveEjected(home, opts.App, stage, ""); err != nil {
 					cause = fmt.Errorf("%w\nCould not take out the record of the %q stage's eject, so SST may refuse the stage until it's gone: delete ejected/%s/%s.json from the app's home.", cause, stage, opts.App, stage)
 				}
 			}
@@ -238,7 +238,7 @@ func slicesClone(settings []eject.Setting) []eject.Setting {
 }
 
 // writeFiles writes the project's files, the module and the build, and
-// copies each Worker's last build
+// copies each Worker's last build, and each folder a part takes
 func (e *Ejection) writeFiles() error {
 	files := map[string]string{eject.ModuleFile: e.Plan.Module}
 	for name, text := range e.Files {
@@ -403,6 +403,15 @@ func Undo(ctx context.Context, home provider.Home, app string, stages []string, 
 		if record == nil {
 			return util.NewReadableError(nil, fmt.Sprintf("The %q stage of %s wasn't ejected.", stage, app))
 		}
+		// A stack that was moved to another backend, and deployed there, leaves
+		// the one the eject made as it was
+		if backend, ok := projectBackend(app, record.Dir); ok && backend != record.Backend {
+			names := "names no backend"
+			if backend != "" {
+				names = "names the backend " + backend
+			}
+			return util.NewReadableError(nil, fmt.Sprintf("The %q stage was ejected to a stack in %s, and the project's %s %s now. If the stack was moved, and deployed since, SST's copy of the state is older than what's in the cloud: keep using Pulumi. If it wasn't, put %s back as the backend's url in %s, and run it again.", stage, record.Backend, ProjectFile, names, record.Backend, filepath.Join(record.Dir, ProjectFile)))
+		}
 		dir, clean, err := projectFor(app, record.Dir, record.Backend)
 		if err != nil {
 			return err
@@ -422,7 +431,7 @@ func Undo(ctx context.Context, home provider.Home, app string, stages []string, 
 				return util.NewReadableError(err, fmt.Sprintf("Could not read the state of the %q stack in %s: %v", record.Stack, record.Backend, err))
 			}
 			if digest != record.Digest {
-				return util.NewReadableError(nil, fmt.Sprintf("The %q stack isn't as the eject left it, as after a pulumi up, or one that was stopped partway, so SST's copy of the state is older than what's in the cloud, and the eject can't be undone. Keep using Pulumi.", record.Stack))
+				return util.NewReadableError(nil, fmt.Sprintf("The %q stack isn't as the eject left it, as after a pulumi up, or one that was stopped partway, so SST's copy of the state can be older than what's in the cloud, and the eject can't be undone. A command that changes the state alone, like pulumi state unprotect, does it too. Keep using Pulumi.", record.Stack))
 			}
 		}
 		found[stage] = e
@@ -446,7 +455,7 @@ func Undo(ctx context.Context, home provider.Home, app string, stages []string, 
 				return util.NewReadableError(err, fmt.Sprintf("Could not remove the %q stack: %v", e.record.Stack, err))
 			}
 		}
-		if err := provider.RemoveEjected(home, app, stage); err != nil {
+		if err := provider.RemoveEjected(home, app, stage, e.record.Update); err != nil {
 			return util.NewReadableError(err, fmt.Sprintf("Removed the %q stack, but could not give the %q stage back to SST: %v. Run it again to go on.", e.record.Stack, stage, err))
 		}
 		fmt.Fprintf(out, "Gave the %q stage back to SST, and removed the %q stack from %s.\n", stage, e.record.Stack, e.record.Backend)

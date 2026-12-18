@@ -117,6 +117,21 @@ func (g *generator) replacedByDeleting(r *stateResource) bool {
 	return r.Inputs["replicateSourceDb"] == nil
 }
 
+// hooksDone is whether the hooks of one of SST's parts only run when it's
+// created, which is done, like the Vpc's, which free a NAT's Elastic IPs when
+// `nat` switches. They're SST's CLI's to run, and the module leaves them out.
+func (g *generator) hooksDone(r *stateResource) bool {
+	if g.appsOwn(r) {
+		return false
+	}
+	for kind := range r.ResourceHooks {
+		if kind != string(resource.BeforeCreate) && kind != string(resource.AfterCreate) {
+			return false
+		}
+	}
+	return true
+}
+
 // customKubernetes is a resource of a group with a domain, which is a custom
 // one's but for Kubernetes' own and Helm's
 var customKubernetes = regexp.MustCompile(`^kubernetes:[^/:]*\.[^/:]*/`)

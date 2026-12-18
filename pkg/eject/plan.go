@@ -23,6 +23,9 @@ const (
 	// Where each Node.js function's links, from SST's last build, are
 	// copied, by stack, for nodeBuild() to put in what it builds
 	LinksFolder = "sst-ejected-links"
+	// Where a folder one of SST's parts takes, like the code of a Router's
+	// edge signing function, is copied
+	FilesFolder = "sst-ejected-files"
 )
 
 // Options says what the module is written from
@@ -94,8 +97,9 @@ type Plan struct {
 	// What the module's function is given of the program's own, like
 	// `parents.shop: the program's "Shop" component`
 	Takes []string
-	// Each Worker's last build, copied beside the module, which a checkout
-	// of the program doesn't have in .sst
+	// Each Worker's last build, and in an SST app each folder a part takes,
+	// copied beside the module, which a checkout of the program doesn't have
+	// in .sst
 	Files []CopiedFile
 	// Where each part is in what the module's function returns, like
 	// .Api.function, by its URN without its stack and project (Key)

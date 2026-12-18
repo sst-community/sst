@@ -78,6 +78,7 @@ func runHomeSuite(t *testing.T, newHome func() Home) {
 		{"stages with resources are listed", testListStages},
 		{"deploy history is found", testDeployHistory},
 		{"an ejected stage isn't locked until the eject is undone", testEjectedRefusesLock},
+		{"an undo takes out the eject's own lock", testUndoTakesOutTheEjectsLock},
 	}
 	for _, c := range cases {
 		c := c
@@ -880,7 +881,7 @@ func testEjectedRefusesLock(t *testing.T, home Home, app string) {
 	if _, err := Lock(home, "test", "deploy", app, "dev"); errors.Is(err, ErrLockExists) {
 		t.Fatal("the refusal left the lock taken")
 	}
-	if err := RemoveEjected(home, app, "dev"); err != nil {
+	if err := RemoveEjected(home, app, "dev", update.ID); err != nil {
 		t.Fatal(err)
 	}
 	update, err = Lock(home, "test", "deploy", app, "dev")
@@ -888,6 +889,42 @@ func testEjectedRefusesLock(t *testing.T, home Home, app string) {
 		t.Fatalf("after the undo: %v", err)
 	}
 	if err := Unlock(home, app, "dev", update, StageAfter{Moved: true}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An eject that couldn't mark its lock as an ejected stage's leaves its own
+func testUndoTakesOutTheEjectsLock(t *testing.T, home Home, app string) {
+	// On SST 5's components, as a stage that's ejected is
+	deploy, err := Lock(home, "test", "deploy", app, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Unlock(home, app, "dev", deploy, StageAfter{Moved: true}); err != nil {
+		t.Fatal(err)
+	}
+	update, err := Lock(home, "test", "eject", app, "dev")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := PutEjected(home, app, "dev", &Ejected{Created: time.Now(), Stack: "dev", Update: update.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// Another run's lock isn't the undo's to take out
+	if err := RemoveEjected(home, app, "dev", "another"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Lock(home, "test", "deploy", app, "dev"); !errors.Is(err, ErrLockExists) {
+		t.Fatalf("the lock went: %v", err)
+	}
+	if err := RemoveEjected(home, app, "dev", update.ID); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Lock(home, "test", "deploy", app, "dev")
+	if err != nil {
+		t.Fatalf("after the undo: %v", err)
+	}
+	if err := Unlock(home, app, "dev", next, StageAfter{Moved: true}); err != nil {
 		t.Fatal(err)
 	}
 }

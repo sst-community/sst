@@ -107,7 +107,7 @@ func (g *generator) decl(r *stateResource) (*decl, error) {
 		return nil, fmt.Errorf("%s is replaced with another resource (replaceWith), which sst eject doesn't write yet.", r.name())
 	case r.ReplacementTrigger != nil:
 		return nil, fmt.Errorf("%s has a replacement trigger, which sst eject doesn't write yet.", r.name())
-	case len(r.ResourceHooks) > 0:
+	case len(r.ResourceHooks) > 0 && !g.hooksDone(r):
 		return nil, fmt.Errorf("%s has resource hooks, which sst eject doesn't write yet.", r.name())
 	case r.ViewOf != "":
 		return nil, fmt.Errorf("%s is a view of another resource, which sst eject doesn't write yet.", r.name())
@@ -410,6 +410,9 @@ func (g *generator) value(value any, key string, at valueAt) (expr, error) {
 		if kind, ok := value[sig.Key].(string); ok {
 			if kind == sig.Secret {
 				return g.secret(value, key, at)
+			}
+			if kind == sig.ArchiveSig && g.shared.opts.App {
+				return g.folder(value, at)
 			}
 			if kind == sig.AssetSig || kind == sig.ArchiveSig {
 				return nil, fmt.Errorf("%s takes a file at %s, which sst eject doesn't write yet.", at.r.name(), at.where())

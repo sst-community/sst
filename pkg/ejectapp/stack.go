@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/sst/sst/v3/internal/pulumicli"
 	"github.com/sst/sst/v3/pkg/eject"
+	"golang.org/x/sync/errgroup"
+	"gopkg.in/yaml.v3"
 )
 
 // The stacks an eject makes: what it runs pulumi with, and how it edits and
@@ -46,8 +49,7 @@ func otherBackend(backend string) string {
 const argumentsLimit = 16 * 1024
 
 // setConfig puts the settings in a stack's config: the plain ones many at a
-// time, and each secret alone, on pulumi's input, as arguments can be read by
-// others on the machine
+// time, and then the secrets
 func (r runner) setConfig(stack string, settings []eject.Setting) error {
 	set := func(keys []string, args []string) error {
 		if len(keys) == 0 {
@@ -59,15 +61,16 @@ func (r runner) setConfig(stack string, settings []eject.Setting) error {
 		return nil
 	}
 	var keys, args []string
+	var secrets []eject.Setting
 	size := 0
 	for _, setting := range settings {
-		if setting.Secret || len(setting.Key)+len(setting.Value) > argumentsLimit/2 {
-			kind := "--plaintext"
-			if setting.Secret {
-				kind = "--secret"
-			}
-			if _, err := r.run(strings.NewReader(setting.Value), "config", "set", setting.Key, "--stack", stack, kind); err != nil {
-				return fmt.Errorf("Could not put %s in the %q stack's config: %w", setting.Key, stack, err)
+		if setting.Secret {
+			secrets = append(secrets, setting)
+			continue
+		}
+		if len(setting.Key)+len(setting.Value) > argumentsLimit/2 {
+			if err := r.setOne(stack, setting); err != nil {
+				return err
 			}
 			continue
 		}
@@ -82,7 +85,97 @@ func (r runner) setConfig(stack string, settings []eject.Setting) error {
 		args = append(args, "--plaintext", setting.Key+"="+setting.Value)
 		size += length
 	}
-	return set(keys, args)
+	if err := set(keys, args); err != nil {
+		return err
+	}
+	return r.setSecrets(stack, secrets)
+}
+
+// setOne puts a setting in a stack's config, on pulumi's input, as arguments
+// can be read by others on the machine and have a limit
+func (r runner) setOne(stack string, setting eject.Setting, more ...string) error {
+	kind := "--plaintext"
+	if setting.Secret {
+		kind = "--secret"
+	}
+	args := append([]string{"config", "set", setting.Key, "--stack", stack, kind}, more...)
+	if _, err := r.run(strings.NewReader(setting.Value), args...); err != nil {
+		return fmt.Errorf("Could not put %s in the %q stack's config: %w", setting.Key, stack, err)
+	}
+	return nil
+}
+
+// How many pulumi commands set a stack's secrets at a time
+const secretSetters = 8
+
+// setSecrets puts secrets in a stack's config. Pulumi takes many in one
+// command only as arguments, so each has a command of its own, which reads
+// the stack from the backend first: a second or more on S3. So a few run at a
+// time, each on a copy of the stack's config file, as they'd write over each
+// other in one, and what they encrypted is put in the stack's own after.
+func (r runner) setSecrets(stack string, secrets []eject.Setting) error {
+	setters := min(secretSetters, len(secrets))
+	if setters < 2 {
+		for _, setting := range secrets {
+			if err := r.setOne(stack, setting); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	file := filepath.Join(r.dir, "Pulumi."+stack+".yaml")
+	// With what the stack's secrets are encrypted with. Pulumi Cloud's has
+	// nothing of it, and may have no file yet.
+	original, err := os.ReadFile(file)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "sst-eject-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	var group errgroup.Group
+	copies := make([]string, setters)
+	for i := range copies {
+		copies[i] = filepath.Join(dir, fmt.Sprintf("%d.yaml", i))
+		if err := os.WriteFile(copies[i], original, 0600); err != nil {
+			return err
+		}
+		group.Go(func() error {
+			for j := i; j < len(secrets); j += setters {
+				if err := r.setOne(stack, secrets[j], "--config-file", copies[i]); err != nil {
+					return err
+				}
+			}
+			return nil
+		})
+	}
+	if err := group.Wait(); err != nil {
+		return err
+	}
+	// Each copy has what the file had, and its own secrets
+	merged := map[string]any{}
+	config := map[string]any{}
+	for _, path := range copies {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var parsed map[string]any
+		if err := yaml.Unmarshal(data, &parsed); err != nil {
+			return err
+		}
+		values, _ := parsed["config"].(map[string]any)
+		maps.Copy(config, values)
+		maps.Copy(merged, parsed)
+	}
+	merged["config"] = config
+	data, err := yaml.Marshal(merged)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(file, data, 0644)
 }
 
 // digest is of what a stack has: its resources, with their secrets shown, as
@@ -134,6 +227,16 @@ func (r runner) exists(stack string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// projectBackend is the backend the ejected project in dir names now, and
+// whether the project is there
+func projectBackend(app, dir string) (string, bool) {
+	project, err := pulumicli.ReadProject(filepath.Join(dir, ProjectFile))
+	if err != nil || project.Name != app {
+		return "", false
+	}
+	return project.Backend, true
 }
 
 // projectFor is a folder to run pulumi in for an ejected stage: the

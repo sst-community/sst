@@ -91,6 +91,9 @@ type Project struct {
 	// Main is the program's entry, from the project's folder, or "" for the
 	// runtime's own
 	Main string
+	// Backend is the backend it names, or "" for the one pulumi is logged in
+	// to
+	Backend string
 }
 
 // ReadProject reads a Pulumi project's Pulumi.yaml
@@ -108,11 +111,14 @@ func ParseProject(data []byte) (Project, error) {
 		Name    string    `yaml:"name"`
 		Runtime yaml.Node `yaml:"runtime"`
 		Main    string    `yaml:"main"`
+		Backend struct {
+			URL string `yaml:"url"`
+		} `yaml:"backend"`
 	}
 	if err := yaml.Unmarshal(data, &parsed); err != nil {
 		return Project{}, err
 	}
-	project := Project{Name: parsed.Name, Main: parsed.Main}
+	project := Project{Name: parsed.Name, Main: parsed.Main, Backend: parsed.Backend.URL}
 	switch parsed.Runtime.Kind {
 	case yaml.ScalarNode:
 		project.Runtime = parsed.Runtime.Value
