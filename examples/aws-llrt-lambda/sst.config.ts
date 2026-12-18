@@ -1,5 +1,18 @@
 /// <reference path="./.sst/platform/config.d.ts" />
 
+/**
+ * ## LLRT on AWS Lambda
+ *
+ * Deploy LLRT with SST's custom runtime support on Lambda's `provided.al2023`.
+ *
+ * ```ts
+ * const llrt = sst.runtime({
+ *   lambda: "provided.al2023",
+ *   build: { command: "sh build.sh", output: "dist" },
+ *   dev: { command: "./bootstrap" },
+ * });
+ * ```
+ */
 export default $config({
   app(input) {
     return {

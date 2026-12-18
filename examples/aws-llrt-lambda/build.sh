@@ -9,7 +9,7 @@ if [ "${SST_ARCHITECTURE:-}" != "x86_64" ]; then
   exit 1
 fi
 
-if [ "$SST_BUILD" = "dev" ]; then
+if [ "${SST_BUILD:-}" = "dev" ]; then
   case "$(uname -s):$(uname -m)" in
     Linux:x86_64|Linux:amd64) ;;
     *)

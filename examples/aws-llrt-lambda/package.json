@@ -1,0 +1,8 @@
+{
+  "name": "aws-llrt-lambda",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "sst": "file:../../sdk/js"
+  }
+}
