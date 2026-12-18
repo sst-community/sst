@@ -1,3 +1,5 @@
+import type { invocationContext } from "./context";
+
 type FunctionUrlEvent = {
   body?: string | null;
   rawPath?: string;
@@ -15,6 +17,8 @@ type FunctionUrlResponse = {
   body: string;
 };
 
+type InvocationContext = ReturnType<typeof invocationContext>;
+
 function json(statusCode: number, value: unknown): FunctionUrlResponse {
   return {
     statusCode,
@@ -23,7 +27,10 @@ function json(statusCode: number, value: unknown): FunctionUrlResponse {
   };
 }
 
-export async function handler(event: FunctionUrlEvent): Promise<FunctionUrlResponse> {
+export async function handler(
+  event: FunctionUrlEvent,
+  _context?: InvocationContext,
+): Promise<FunctionUrlResponse> {
   const method = event.requestContext?.http?.method ?? "GET";
   const path = event.rawPath ?? "/";
 

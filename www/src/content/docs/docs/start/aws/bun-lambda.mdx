@@ -9,7 +9,7 @@ This guide deploys a Bun function to AWS Lambda with a Function URL. Unlike our 
 You can [view the runnable example](https://github.com/sst-community/sst/tree/main/examples/aws-bun-lambda-runtime) in our repo.
 :::
 
-Before you get started, install [Bun](https://bun.sh/docs/installation) and [configure your AWS credentials](/docs/iam-credentials#credentials).
+Before you get started, install [Bun](https://bun.sh/docs/installation) and Go, and [configure your AWS credentials](/docs/iam-credentials#credentials).
 
 ## How the custom runtime works
 
@@ -19,11 +19,13 @@ This example compiles the Bun runtime and RIC into one executable named `bootstr
 
 ## 1. Get the example
 
-Clone the SST repo and change to the example directory.
+Clone the SST repo, prepare its CLI and platform, then install the example's dependencies.
 
 ```bash
 git clone https://github.com/sst-community/sst.git
-cd sst/examples/aws-bun-lambda-runtime
+cd sst
+bun run setup
+cd examples/aws-bun-lambda-runtime
 bun install
 ```
 
@@ -32,12 +34,19 @@ bun install
 Deploy with SST. The `sst.runtime` build command runs `build-runtime.ts`, which compiles the runtime client, invocation context, and handler into `.build/bootstrap`.
 
 ```bash
-bunx sst deploy
+go run ../../cmd/sst deploy
 ```
 
 The output includes the Function URL. Use it in the requests below.
 
 ## 3. Try the endpoint
+
+Remove a trailing slash from the Function URL, if present:
+
+```bash
+URL="paste-the-function-url-from-deploy-output-here"
+URL="${URL%/}"
+```
 
 A successful request returns a greeting:
 
@@ -81,5 +90,5 @@ curl -i "$URL/missing"
 When you're done, remove the stage:
 
 ```bash
-bunx sst remove
+go run ../../cmd/sst remove
 ```
