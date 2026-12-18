@@ -227,6 +227,38 @@ describe("ApiGatewayRest", () => {
             integrationRoute("MyApi", "Mocked"),
           ],
         },
+        // #442: a route's path relative to an existing resource of the API,
+        // named after its full path
+        "with routes under an existing resource, a `parent`": {
+          create: (Api, opts) => {
+            const api = new Api("MyApi", {}, opts);
+            const svc = { id: "svc123", path: "/svc" };
+            api.route("GET /items/{id}", "src/item.handler", { parent: svc });
+            api.route("GET /", "src/svc.handler", { parent: svc });
+            api.routeIntegration(
+              "POST /run",
+              { type: "mock" },
+              { parent: { id: output("svc123"), path: "/svc/" }, name: "Run" },
+            );
+            api.route("GET /x", FUNCTION_ARN, {
+              parent: { id: "root123", path: "/" },
+            });
+            api.deploy();
+          },
+          unclaimed: [
+            lambdaRoute("MyApi", hashed("GET", "/svc/items/{id}")),
+            lambdaRoute("MyApi", hashed("GET", "/svc")),
+            integrationRoute("MyApi", "Run"),
+            lambdaRoute("MyApi", hashed("GET", "/x")),
+          ],
+          check: () =>
+            expect(
+              pulumi.resources
+                .filter((r) => r.type === METHOD)
+                .map((r) => r.inputs.resourceId)
+                .filter((id) => id === "svc123"),
+            ).toHaveLength(2),
+        },
         "with authorizers, auth and API keys on the routes": {
           create: (Api, opts) => {
             const api = new Api("MyApi", {}, opts);

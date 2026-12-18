@@ -529,6 +529,7 @@ Every breaking change of the components built the 5.0 way, with its way across: 
 | 2026-11-10 | `Cron` | Back in 5.0 with SST 4's name ([decision](#decisions)). Its function is `nodes.function` and `transform.function`, moved from `<name>Handler` to `<name>Function`, so its code is uploaded again; `nodes` and `transform` have the permission and the task's role too; `nodes.function` is empty for a job that runs a task, where SST 4's failed when it was read. | Guide: its "Switch from", and the guide's line on a function whose part has a new name. |
 | 2026-11-10 | Every one of SST's | A resource of the app's can't have one of SST's components as its `parent`, which SST 4 allowed: only a component's parts are inside it. It's refused with what to write. | Guide: leave out `parent`, and for one SST 4 deployed there, write `aliases: [{ parent }]` with the same component in its place, which keeps it, with its name (checked in the lab). |
 | 2026-11-19 | `ApiGatewayV2`, `ApiGatewayV1`, `ApiGatewayWebSocket` | What `addHandler` returns (#217, from SST 4.26.0) is only for the API's routes: its permission is in `nodes.sharedPermission`, by the handler's name, where SST 4's had `permission` and an `arn`. The permission is kept. | Guide. |
+| 2026-12-17 | `ApiGatewayV1` | A route's `parent` (#442) is taken as SST 4's takes it, but two parents with the same path and different ids given as strings are refused, where SST 4's used the first. | Guide: give both routes the same `parent`. |
 
 ## Steps
 

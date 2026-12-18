@@ -533,6 +533,10 @@ export interface ApiGatewayRestRouteArgs {
         }>;
     }>;
     name?: string;
+    parent?: {
+        id: Input<string>;
+        path: string;
+    };
 }
 
 // @public
