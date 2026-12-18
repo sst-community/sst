@@ -2,6 +2,7 @@
 set -eu
 
 llrt_version=v0.10.0-beta
+llrt_sha256=22c8618a5a7a1f75abe391ea6d9039c71f7abb3f7ae39b55b14789f964f958c4
 
 if [ "${SST_ARCHITECTURE:-}" != "x86_64" ]; then
   echo "This example packages LLRT's x86-64 Lambda runtime; set architecture to x86_64." >&2
@@ -26,6 +27,19 @@ if [ ! -x "$cache/bootstrap" ]; then
   curl -fsSL \
     "https://github.com/awslabs/llrt/releases/download/${llrt_version}/llrt-lambda-x64.zip" \
     -o "$archive"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual_sha256=$(sha256sum "$archive" | cut -d ' ' -f1)
+  elif command -v shasum >/dev/null 2>&1; then
+    actual_sha256=$(shasum -a 256 "$archive" | cut -d ' ' -f1)
+  else
+    echo "Install sha256sum or shasum to verify the LLRT release archive." >&2
+    exit 1
+  fi
+  if [ "$actual_sha256" != "$llrt_sha256" ]; then
+    rm -f "$archive"
+    echo "LLRT release archive checksum mismatch." >&2
+    exit 1
+  fi
   unzip -oq "$archive" -d "$cache"
   rm "$archive"
 fi

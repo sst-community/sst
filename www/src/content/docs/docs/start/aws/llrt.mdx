@@ -23,7 +23,7 @@ Create a project directory and add an `sst.config.ts` file:
 mkdir aws-llrt-lambda && cd aws-llrt-lambda
 ```
 
-The custom runtime's build command downloads the LLRT Lambda release archive when needed, extracts its executable `bootstrap`, and packages it alongside your handler. This example pins LLRT `v0.10.0-beta`; update the version and download URL together when choosing a different release.
+The custom runtime's build command downloads the LLRT Lambda release archive when needed, verifies its SHA-256 digest, extracts its executable `bootstrap`, and packages it alongside your handler. This example pins LLRT `v0.10.0-beta`; update the version, download URL, and digest together when choosing a different release.
 
 ```ts title="sst.config.ts"
 /// <reference path="./.sst/platform/config.d.ts" />
@@ -62,8 +62,9 @@ Add `build.sh`. SST runs this command for both deploys and `sst dev`, with `SST_
 set -eu
 
 llrt_version=v0.10.0-beta
+llrt_sha256=22c8618a5a7a1f75abe391ea6d9039c71f7abb3f7ae39b55b14789f964f958c4
 
-if [ "$SST_ARCHITECTURE" != "x86_64" ]; then
+if [ "${SST_ARCHITECTURE:-}" != "x86_64" ]; then
   echo "This example packages LLRT's x86-64 Lambda runtime; set architecture to x86_64." >&2
   exit 1
 fi
@@ -86,6 +87,19 @@ if [ ! -x "$cache/bootstrap" ]; then
   curl -fsSL \
     "https://github.com/awslabs/llrt/releases/download/${llrt_version}/llrt-lambda-x64.zip" \
     -o "$archive"
+  if command -v sha256sum >/dev/null 2>&1; then
+    actual_sha256=$(sha256sum "$archive" | cut -d ' ' -f1)
+  elif command -v shasum >/dev/null 2>&1; then
+    actual_sha256=$(shasum -a 256 "$archive" | cut -d ' ' -f1)
+  else
+    echo "Install sha256sum or shasum to verify the LLRT release archive." >&2
+    exit 1
+  fi
+  if [ "$actual_sha256" != "$llrt_sha256" ]; then
+    rm -f "$archive"
+    echo "LLRT release archive checksum mismatch." >&2
+    exit 1
+  fi
   unzip -oq "$archive" -d "$cache"
   rm "$archive"
 fi
@@ -97,7 +111,7 @@ cp handler.mjs dist/handler.mjs
 
 The build output is `dist`, and `sst.runtime` deploys it with Lambda's `provided.al2023` runtime. `sst dev` starts `./bootstrap` against SST's local Lambda Runtime API. This release's Lambda bootstrap is a Linux x86-64 executable, so local `sst dev` is supported only on Linux x86-64. The build script requires a POSIX shell, `curl`, and `unzip`; on Windows, use WSL or another POSIX shell environment.
 
-Set the Lambda architecture to `x86_64`. Install `curl`, `unzip`, and the [SST CLI](/docs/reference/cli) before deploying.
+Set the Lambda architecture to `x86_64`. Install `curl`, `unzip`, `sha256sum` or `shasum`, and the [SST CLI](/docs/reference/cli) before deploying.
 
 ---
 
