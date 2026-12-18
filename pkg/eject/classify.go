@@ -683,7 +683,19 @@ func (g *generator) functionBuild(r *stateResource) *FunctionBuild {
 	if bucket == "" || key == "" || keyFile == "" || variables["SST_KEY"] == nil {
 		return nil
 	}
-	return &FunctionBuild{Name: r.name(), Bucket: bucket, Key: key, KeyFile: keyFile, Path: LinksFolder + "/" + g.plan.Name + "/" + r.name() + ".enc"}
+	return &FunctionBuild{Name: r.name(), Bucket: bucket, Key: key, KeyFile: keyFile, Path: LinksFolder + "/" + g.plan.Name + "/" + g.linksFile(r)}
+}
+
+// linksFile is the file a function's links are copied to. Two functions can
+// have one name, in components of two types, and are told apart by their URNs.
+func (g *generator) linksFile(r *stateResource) string {
+	for _, other := range g.resources {
+		if other.URN != r.URN && other.Type == r.Type && other.name() == r.name() {
+			sum := sha256.Sum256([]byte(keyOf(r.URN)))
+			return fmt.Sprintf("%s-%x.enc", r.name(), sum[:4])
+		}
+	}
+	return r.name() + ".enc"
 }
 
 // nodeBuildCall is the call to nodeBuild() that builds a Node.js function
@@ -701,7 +713,7 @@ func (g *generator) nodeBuildCall(r *stateResource, handler string) string {
 	if build.KeyFile != "resource.enc" {
 		at = ", linksAt: " + quote(build.KeyFile)
 	}
-	return fmt.Sprintf("nodeBuild(%s, { links: path.join(projectRoot, %s, pulumi.getStack(), %s)%s })", quote(handler), quote(LinksFolder), quote(r.name()+".enc"), at)
+	return fmt.Sprintf("nodeBuild(%s, { links: path.join(projectRoot, %s, pulumi.getStack(), %s)%s })", quote(handler), quote(LinksFolder), quote(g.linksFile(r)), at)
 }
 
 // buildComment says how to switch a Node.js function from the last build

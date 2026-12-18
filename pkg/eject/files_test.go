@@ -79,3 +79,30 @@ func TestHooksForCreatingAreLeftOut(t *testing.T) {
 		t.Errorf("a hook for deleting: %v", err)
 	}
 }
+
+// Two functions of one name, in components of two types, have links of their
+// own
+func TestTwoFunctionsOfOneNameKeepTheirOwnLinks(t *testing.T) {
+	shown := editFixture(t, func(resources []map[string]any) []map[string]any {
+		stack := named(resources, "Api")["parent"]
+		second := map[string]any{}
+		for key, value := range named(resources, "ApiFunction") {
+			second[key] = value
+		}
+		component := map[string]any{"urn": "urn:pulumi:dev::shop::acme:Shop$sst:aws:Function::Api", "custom": false, "type": "sst:aws:Function", "parent": "urn:pulumi:dev::shop::acme:Shop::Shop", "outputs": named(resources, "Api")["outputs"]}
+		second["urn"] = "urn:pulumi:dev::shop::acme:Shop$sst:aws:Function$aws:lambda/function:Function::ApiFunction"
+		second["parent"] = component["urn"]
+		second["id"] = "shop-dev-second"
+		return append(resources, map[string]any{"urn": "urn:pulumi:dev::shop::acme:Shop::Shop", "custom": false, "type": "acme:Shop", "parent": stack}, component, second)
+	})
+	plan := buildApp(t, shown)
+	builds := plan.Stacks[0].Builds
+	if len(builds) != 2 || builds[0].Path == builds[1].Path {
+		t.Fatalf("the builds: %+v", builds)
+	}
+	for _, build := range builds {
+		if !strings.Contains(plan.Module, `"`+filepath.Base(build.Path)+`"`) {
+			t.Errorf("the module doesn't read %s", build.Path)
+		}
+	}
+}

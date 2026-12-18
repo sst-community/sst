@@ -174,6 +174,14 @@ func ejectApp(c *cli.Cli) error {
 		}
 	}
 	if c.Bool("undo") {
+		for _, flag := range []string{"out", "backend", "secrets-provider"} {
+			if c.String(flag) != "" {
+				return util.NewReadableError(nil, "--"+flag+" isn't for --undo, which takes out what the eject made, where it made it.")
+			}
+		}
+		if c.Bool("build") {
+			return util.NewReadableError(nil, "--build isn't for --undo.")
+		}
 		return ejectapp.Undo(c.Context, p.Backend(), p.App().Name, stages, c.Bool("dry-run"), os.Stdout)
 	}
 	root := filepath.Dir(p.PathConfig())
