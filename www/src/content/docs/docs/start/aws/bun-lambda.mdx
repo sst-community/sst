@@ -1,0 +1,84 @@
+---
+title: Bun on AWS Lambda with SST
+description: Run Bun on AWS Lambda with a custom runtime and SST.
+---
+
+This guide deploys a Bun function to AWS Lambda with a Function URL. Unlike our [Bun on AWS guide](/docs/start/aws/bun), which runs Bun in an ECS container, this example uses Lambda's OS-only `provided.al2023` runtime and packages Bun as a custom runtime.
+
+:::tip[View source]
+You can [view the runnable example](https://github.com/sst-community/sst/tree/main/examples/aws-bun-lambda-runtime) in our repo.
+:::
+
+Before you get started, install [Bun](https://bun.sh/docs/installation) and [configure your AWS credentials](/docs/iam-credentials#credentials).
+
+## How the custom runtime works
+
+Lambda doesn't provide a managed Bun runtime. Its [custom runtime interface](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html) lets you bring a language runtime, an executable named `bootstrap`, and a runtime interface client (RIC). The RIC polls the Lambda Runtime API for invocation events, calls your handler, and reports its response or error.
+
+This example compiles the Bun runtime and RIC into one Linux executable named `bootstrap`. SST builds it for the machine's architecture and deploys it to the `provided.al2023` runtime. The handler handles the HTTP event format used by a Lambda Function URL.
+
+## 1. Get the example
+
+Clone the SST repo and change to the example directory.
+
+```bash
+git clone https://github.com/sst-community/sst.git
+cd sst/examples/aws-bun-lambda-runtime
+```
+
+## 2. Deploy the function
+
+Deploy with SST. During deployment, the config compiles `runtime.ts` and `handler.ts` into `.build/bootstrap`.
+
+```bash
+bunx sst deploy
+```
+
+The output includes the Function URL. Use it in the requests below.
+
+## 3. Try the endpoint
+
+A successful request returns a greeting:
+
+```bash
+curl "$URL/"
+```
+
+```json
+{"message":"Hello, world!"}
+```
+
+Pass a name as a query parameter:
+
+```bash
+curl "$URL/?name=Bun"
+```
+
+```json
+{"message":"Hello, Bun!"}
+```
+
+The echo route accepts JSON:
+
+```bash
+curl -X POST "$URL/echo" -H 'content-type: application/json' -d '{"message":"hello"}'
+```
+
+```json
+{"echo":{"message":"hello"}}
+```
+
+Malformed JSON returns `400`, and an unknown path returns `404`:
+
+```bash
+curl -i -X POST "$URL/echo" -H 'content-type: application/json' -d '{'
+curl -i "$URL/missing"
+```
+
+## 4. Remove the app
+
+When you're done, remove the stage:
+
+```bash
+bunx sst remove
+```
