@@ -15,7 +15,7 @@ Before you get started, install [Bun](https://bun.sh/docs/installation) and Go, 
 
 Lambda doesn't provide a managed Bun runtime. Its [custom runtime interface](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html) lets you bring a language runtime, an executable named `bootstrap`, and a runtime interface client (RIC). The RIC polls the Lambda Runtime API for invocation events, calls your handler, and reports its response or error.
 
-This example compiles the Bun runtime and RIC into one executable named `bootstrap`. It uses [`sst.runtime`](/docs/custom-runtimes/) to configure the build command, the `provided.al2023` Lambda runtime, and the command for `sst dev`. The build script targets Linux and the function's architecture for deploys; for `sst dev`, it builds a native executable. Both commands run the same Runtime API client. The handler handles the HTTP event format used by a Lambda Function URL.
+This example compiles the Bun runtime and RIC into one executable named `bootstrap`. It uses [`sst.runtime`](/docs/custom-runtimes/) to configure the build command, the `provided.al2023` Lambda runtime, and the command for `sst dev`. The build script targets Linux and the function's architecture for deploys; for `sst dev`, it builds a native executable. The deployed `bootstrap` and the `sst dev` command both run the same Runtime API client. The handler handles the HTTP event format used by a Lambda Function URL.
 
 ## 1. Get the example
 
@@ -29,7 +29,17 @@ cd examples/aws-bun-lambda-runtime
 bun install
 ```
 
-## 2. Deploy the function
+## 2. Run locally
+
+Start the local development server:
+
+```bash
+go run ../../cmd/sst dev
+```
+
+SST prints a local endpoint. Call it from another terminal using the same requests as below.
+
+## 3. Deploy the function
 
 Deploy with SST. The `sst.runtime` build command runs `build-runtime.ts`, which compiles the runtime client, invocation context, and handler into `.build/bootstrap`.
 
@@ -39,7 +49,7 @@ go run ../../cmd/sst deploy
 
 The output includes the Function URL. Use it in the requests below.
 
-## 3. Try the endpoint
+## 4. Try the endpoint
 
 Remove a trailing slash from the Function URL, if present:
 
@@ -85,7 +95,7 @@ curl -i -X POST "$URL/echo" -H 'content-type: application/json' -d '{'
 curl -i "$URL/missing"
 ```
 
-## 4. Remove the app
+## 5. Remove the app
 
 When you're done, remove the stage:
 

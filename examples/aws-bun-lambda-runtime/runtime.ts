@@ -14,11 +14,10 @@ while (true) {
   const traceId = invocation.headers.get("lambda-runtime-trace-id");
   if (traceId) process.env._X_AMZN_TRACE_ID = traceId;
 
-  const event = await invocation.json();
-  const context = invocationContext(invocation.headers, requestId);
-
   let result: unknown;
   try {
+    const event = await invocation.json();
+    const context = invocationContext(invocation.headers, requestId);
     result = await handler(event, context);
   } catch (cause) {
     const error = cause instanceof Error ? cause : new Error(String(cause));
