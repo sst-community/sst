@@ -3,7 +3,9 @@
 /**
  * ## LLRT on AWS Lambda
  *
- * Deploy LLRT with SST's custom runtime support on Lambda's `provided.al2023`.
+ * Run a function on [LLRT](https://github.com/awslabs/llrt), AWS's experimental
+ * JavaScript runtime, with a [custom runtime](/docs/custom-runtimes/) on
+ * Lambda's `provided.al2023`.
  *
  * ```ts
  * const llrt = sst.runtime({
@@ -12,11 +14,21 @@
  *   dev: { command: "./bootstrap" },
  * });
  * ```
+ *
+ * `build.sh` downloads a pinned LLRT release, checks its SHA-256 and copies its
+ * executable into `dist/bootstrap`, next to `handler.mjs`. On a deploy it takes
+ * LLRT's Lambda build for the function's `architecture`, `x86_64` or `arm64`.
+ * In `sst dev` it takes LLRT's build for your machine, Linux or macOS, which
+ * takes the function's invocations from `sst dev`.
+ *
+ * LLRT supports only part of the Node.js APIs. See its
+ * [compatibility notes](https://github.com/awslabs/llrt#compatibility-matrix)
+ * before you move a function to it.
  */
 export default $config({
   app(input) {
     return {
-      name: "llrt-lambda-example",
+      name: "aws-llrt-lambda",
       removal: input?.stage === "production" ? "retain" : "remove",
       home: "aws",
     };
@@ -30,7 +42,6 @@ export default $config({
     });
     const fn = new sst.aws.Function("Hello", {
       runtime: llrt,
-      architecture: "x86_64",
       handler: "handler.handler",
       url: true,
     });
