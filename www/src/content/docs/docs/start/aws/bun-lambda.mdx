@@ -3,74 +3,97 @@ title: Bun on AWS Lambda with SST
 description: Run Bun on AWS Lambda with a custom runtime and SST.
 ---
 
-This guide deploys a Bun function to AWS Lambda with a Function URL. Unlike our [Bun on AWS guide](/docs/start/aws/bun), which runs Bun in an ECS container, this example uses Lambda's OS-only `provided.al2023` runtime and packages Bun as a custom runtime.
+This guide deploys a Bun function to AWS Lambda with a Function URL. Unlike our [Bun on AWS guide](/docs/start/aws/bun), which runs Bun in an ECS container, it uses Lambda's OS-only `provided.al2023` runtime and packages Bun as a [custom runtime](/docs/custom-runtimes/).
 
 :::tip[View source]
-You can [view the runnable example](https://github.com/sst-community/sst/tree/main/examples/aws-bun-lambda-runtime) in our repo.
+You can [view the source](https://github.com/sst-community/sst/tree/main/examples/aws-bun-lambda-runtime) of this example in our repo.
 :::
 
-Before you get started, install Node.js 22 or later, [Bun](https://bun.sh/docs/installation), and Go, and [configure your AWS credentials](/docs/iam-credentials#credentials).
+Before you get started, install [Bun](https://bun.sh/docs/installation) and make sure to [configure your AWS credentials](/docs/iam-credentials#credentials).
 
-## How the custom runtime works
+---
 
-Lambda doesn't provide a managed Bun runtime. Its [custom runtime interface](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html) lets you bring a language runtime, an executable named `bootstrap`, and a runtime interface client (RIC). The RIC polls the Lambda Runtime API for invocation events, calls your handler, and reports its response or error.
+## How it works
 
-This example compiles the Bun runtime and RIC into one executable named `bootstrap`. It uses [`sst.runtime`](/docs/custom-runtimes/) to configure the build command, the `provided.al2023` Lambda runtime, and the command for `sst dev`. The build script targets Linux and the function's architecture for deploys; for `sst dev`, it builds a native executable. The deployed `bootstrap` and the `sst dev` command both run the same Runtime API client. The handler handles the HTTP event format used by a Lambda Function URL.
+Lambda doesn't have a managed Bun runtime. On `provided.al2023`, it runs an executable named `bootstrap`, which takes invocations from the [Lambda Runtime API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html), calls your handler, and posts the response or the error back.
 
-## 1. Get the example
+The example has four files for this:
 
-Clone the SST repo, prepare its CLI and platform, then install the example's dependencies.
+- `runtime.ts` polls the Runtime API, calls the handler and reports its result.
+- `context.ts` builds the invocation context from the Runtime API's headers.
+- `handler.ts` is the function. It handles the Function URL's HTTP events.
+- `build-runtime.ts` compiles the other three into `.build/bootstrap` with `bun build --compile`. On a deploy it builds for Linux and the function's architecture; in `sst dev` it builds for your machine.
+
+Its `sst.config.ts` gives the function a runtime made with `sst.runtime`:
+
+```ts title="sst.config.ts"
+const bun = sst.runtime({
+  lambda: "provided.al2023",
+  build: { command: "bun build-runtime.ts", output: ".build" },
+  dev: { command: "./bootstrap" },
+  watch: ["runtime.ts", "handler.ts", "context.ts", "build-runtime.ts"],
+});
+
+const api = new sst.aws.Function("Api", {
+  runtime: bun,
+  handler: "bootstrap",
+  url: true,
+});
+```
+
+---
+
+## 1. Create a project
+
+Create a folder, install SST, and add Bun's types for your editor.
 
 ```bash
-git clone https://github.com/sst-community/sst.git
-cd sst
-bun run setup
-cd examples/aws-bun-lambda-runtime
-bun install
+mkdir aws-bun-lambda && cd aws-bun-lambda
+bun add sst@npm:@sst-community/sst
+bun add -d @types/bun
 ```
 
-The example's `package.json` includes `@types/bun` for editor and type-checker support. The commands below use the repository's Go CLI directly, so they run the fork's source rather than relying on an installed `sst` binary.
-
-## 2. Run locally
-
-Start the local development server:
+Then download the example's files into it.
 
 ```bash
-go run ../../cmd/sst dev
+for file in sst.config.ts build-runtime.ts runtime.ts context.ts handler.ts .gitignore; do
+  curl -fsSLO "https://raw.githubusercontent.com/sst-community/sst/main/examples/aws-bun-lambda-runtime/$file"
+done
 ```
 
-SST prints a local endpoint. Call it from another terminal using the same requests as below.
+To add the function to an app you already have, copy the four `.ts` files into it and add the runtime and the function above to its `sst.config.ts`.
 
-## 3. Deploy the function
+---
 
-Deploy with SST. The `sst.runtime` build command runs `build-runtime.ts`, which compiles the runtime client, invocation context, and handler into `.build/bootstrap`.
+## 2. Start dev mode
 
 ```bash
-go run ../../cmd/sst deploy
+bunx sst dev
 ```
 
-The output includes the Function URL. Use it in the requests below.
+This deploys the function with a stub and runs `bootstrap` on your machine. Requests to the Function URL in the output come to it, and a change to one of the watched files builds and starts it again.
 
-## 4. Try the endpoint
+---
 
-Remove a trailing slash from the Function URL, if present:
+## 3. Deploy
+
+Stop dev mode, then deploy.
 
 ```bash
-URL="paste-the-function-url-from-deploy-output-here"
-URL="${URL%/}"
+bunx sst deploy
 ```
 
-A successful request returns a greeting:
+SST runs `build-runtime.ts`, then deploys `.build/bootstrap` on `provided.al2023` in place of the stub. The output has the Function URL.
+
+---
+
+## 4. Try it
+
+Copy the Function URL from the output, without its trailing slash.
 
 ```bash
-curl "$URL/"
+URL="https://<id>.lambda-url.<region>.on.aws"
 ```
-
-```json
-{"message":"Hello, world!"}
-```
-
-Pass a name as a query parameter:
 
 ```bash
 curl "$URL/?name=Bun"
@@ -80,7 +103,7 @@ curl "$URL/?name=Bun"
 {"message":"Hello, Bun!"}
 ```
 
-The echo route accepts JSON:
+The echo route takes a JSON object:
 
 ```bash
 curl -X POST "$URL/echo" -H 'content-type: application/json' -d '{"message":"hello"}'
@@ -90,17 +113,19 @@ curl -X POST "$URL/echo" -H 'content-type: application/json' -d '{"message":"hel
 {"echo":{"message":"hello"}}
 ```
 
-Malformed JSON returns `400`, and an unknown path returns `404`:
+Malformed JSON returns a `400`, and an unknown path a `404`:
 
 ```bash
 curl -i -X POST "$URL/echo" -H 'content-type: application/json' -d '{'
 curl -i "$URL/missing"
 ```
 
-## 5. Remove the app
+---
 
-When you're done, remove the stage:
+## 5. Remove it
 
 ```bash
-go run ../../cmd/sst remove
+bunx sst remove
 ```
+
+This removes the stage that dev mode and the deploy used. A stage named `production` would keep its resources, as the config's `removal` setting says.

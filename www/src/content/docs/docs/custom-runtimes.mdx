@@ -74,6 +74,8 @@ func main() {
 
 `lambda.Start` talks to the runtime API it finds in `AWS_LAMBDA_RUNTIME_API`, in Lambda and in `sst dev` alike, so the dev command runs the program as it is.
 
+For a language with no runtime client of its own, the program has to be one. The [Bun on AWS Lambda](/docs/start/aws/bun-lambda) guide compiles a small client and its handler with Bun into `bootstrap`.
+
 ---
 
 ## Build it
