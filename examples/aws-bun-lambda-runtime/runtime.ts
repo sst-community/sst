@@ -21,7 +21,7 @@ while (true) {
 
   let responseBody: string;
   try {
-    const event = await invocation.json();
+    const event = (await invocation.json()) as Parameters<typeof handler>[0];
     const context = invocationContext(invocation.headers, requestId);
     const result = await handler(event, context);
     const serializedResult = JSON.stringify(result);
