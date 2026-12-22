@@ -2,6 +2,13 @@
 
 The log, newest first. The plan is [plan.md](plan.md).
 
+## 2026-12-22: ejecting an SST app (#438), checked on AWS
+
+- **One stage of SST 5's components** (us-west-2, a CLI built from `v5` at `776083a40`): a REST API with three routes, each function linked to a `Bucket` and a `Secret`, ejected to a stack in a local file backend, following #437's page. The dry run wrote nothing and listed what the eject did then: 11 values in the stack's config, 6 of them secret, and 14 of SST's own resources taken out of the state, nothing out of the cloud. No secret was in a file in plain text. SST refused `sst deploy` on the ejected stage, saying where its stack is.
+- **`pulumi preview --diff`** in the project, after `npm install`: 50 unchanged. **`--undo`** gave the stage back, and `sst diff` had no changes. Ejected again, **`pulumi up`**: 50 unchanged, and the routes answered `200`. `--undo` was refused after that, as after any deploy. **`pulumi destroy`** deleted everything in the stack.
+- **What's left after `pulumi destroy`**, as the eject said: the functions' code and source maps in SST's asset bucket, which left the state, and SST's own copy of the stage in its home (state, the eject's record and lock, the secret, the passphrase). `sst remove` refuses an ejected stage, so nothing of SST's clears them: they were deleted by hand. #437's page could say how.
+- Not checked on AWS here: `--build`, a `Vpc` with a NAT (its hooks are left out; the author checked one), Pulumi Cloud and other backends.
+
 ## 2026-12-21: `main` merged into `v5`, with #445, #447, #448, #449 and #438, and #445 ported
 
 - **`main` merged into `v5`** (`48633e02d`), up to `c2622393b`. It brings the engine's half of #445, `Aws.ApiGatewayMethods.List`, which both contracts serve; #447, which reports a Pulumi run that fails after its summary without an error as failed, and tells an interrupt from the CLI stopping for another reason; and #438, `sst eject` run in an SST app, which writes its stages as a plain Pulumi project and moves their state there. #438 leaves out the hooks of SST's parts that only run when they're created, like the `Vpc`'s NAT hooks, which closes what the entry of 2026-12-17 left open. The merge conflicted only in SST 4's frozen `ApiGatewayV1` and in `bun.mdx`, where it keeps `v5`'s. Every file of the engine is the same on both lines again.
