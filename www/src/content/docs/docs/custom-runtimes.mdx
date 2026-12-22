@@ -8,6 +8,8 @@ SST builds Node.js, Python, Go and Rust functions itself. For any other language
 - **On a deploy,** SST runs the build command, zips what it built, and deploys it with the Lambda runtime you name.
 - **In `sst dev`,** SST runs the build command, then the dev command, which takes the function's invocations from the Lambda runtime API that `sst dev` serves on your machine. When a file you watch changes, it builds and starts it again.
 
+To run JavaScript on [LLRT](https://github.com/awslabs/llrt) this way, see [LLRT on AWS](/docs/start/aws/llrt/) and its [example](/docs/examples/#llrt-on-aws-lambda).
+
 ---
 
 ## An example
