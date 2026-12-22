@@ -1,0 +1,149 @@
+---
+title: LLRT on AWS with SST
+description: Deploy a JavaScript function to AWS Lambda with the LLRT runtime and SST.
+---
+
+[LLRT](https://github.com/awslabs/llrt) is an experimental JavaScript runtime from AWS, made for Lambda. Lambda doesn't run it itself, so we'll give our function a [custom runtime](/docs/custom-runtimes/) that packages LLRT with our code and deploys it on Lambda's `provided.al2023`.
+
+:::caution
+LLRT is not a drop-in replacement for Node.js. It implements only part of the Node.js APIs, and npm packages may use APIs it doesn't have. Check its [compatibility matrix](https://github.com/awslabs/llrt#compatibility-matrix) and [API list](https://github.com/awslabs/llrt/blob/main/API.md), and test your function with the LLRT release you deploy.
+:::
+
+:::tip[View source]
+You can [view the source](https://github.com/sst-community/sst/tree/main/examples/aws-llrt-lambda) of this example in our repo.
+:::
+
+Before you get started, make sure to [configure your AWS credentials](/docs/iam-credentials#credentials). You'll also need Node.js 22 or later, and a POSIX shell with `curl`, `unzip`, and `sha256sum` or `shasum`. On Windows, use WSL.
+
+---
+
+## 1. Create a project
+
+Let's start by creating a folder for our app and adding SST to it.
+
+```bash
+mkdir aws-llrt
+cd aws-llrt
+npm init -y
+npm install sst@npm:@sst-community/sst
+npx sst init
+```
+
+Pick **aws** when it asks where to deploy. This creates an `sst.config.ts` in your project root.
+
+---
+
+## 2. Add a function
+
+Update the `run` function in your `sst.config.ts`.
+
+```ts title="sst.config.ts"
+async run() {
+  const llrt = sst.runtime({
+    lambda: "provided.al2023",
+    build: { command: "sh build.sh", output: "dist" },
+    dev: { command: "./bootstrap" },
+    watch: ["build.sh", "handler.mjs"],
+  });
+  const fn = new sst.aws.Function("Hello", {
+    runtime: llrt,
+    handler: "handler.handler",
+    url: true,
+  });
+
+  return { url: fn.url };
+}
+```
+
+The function runs `build.sh` to build itself, and deploys the `dist` folder it makes. Lambda starts the `bootstrap` in it, which is LLRT, and LLRT calls `handler` in `handler.mjs`. In `sst dev`, SST starts `./bootstrap` on your machine instead.
+
+The function runs on `x86_64` by default. Add `architecture: "arm64"` to run it on Graviton.
+
+---
+
+#### Add the build script
+
+Download the example's build script into your project root.
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/sst-community/sst/main/examples/aws-llrt-lambda/build.sh
+```
+
+It downloads a pinned LLRT release, checks its SHA-256, and copies LLRT to `dist/bootstrap` next to `handler.mjs`. On a deploy, it takes LLRT's Lambda build for the function's `architecture`. In `sst dev`, it takes LLRT's build for your machine, Linux or macOS. To use another LLRT release, change its version and the digests together.
+
+---
+
+## 3. Add a handler
+
+Create a `handler.mjs` in your project root.
+
+```js title="handler.mjs"
+export function handler(event) {
+  const method = event.requestContext?.http?.method ?? event.httpMethod;
+  const path = event.rawPath ?? "/";
+
+  if (method !== "GET") {
+    return response(405, { error: "Method not allowed" }, { allow: "GET" });
+  }
+
+  if (path !== "/") {
+    return response(404, { error: "Not found" });
+  }
+
+  const name = event.queryStringParameters?.name ?? "world";
+  if (!name.trim()) {
+    return response(400, { error: "name must not be empty" });
+  }
+
+  return response(200, { message: `Hello, ${name}!` });
+}
+
+function response(statusCode, body, headers = {}) {
+  return {
+    statusCode,
+    headers: {
+      "content-type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  };
+}
+```
+
+LLRT is only the runtime. If your handler imports npm packages, bundle them with it into `dist`, and check that they use only APIs LLRT supports. Each LLRT release includes some AWS SDK v3 clients of its own.
+
+---
+
+## 4. Start dev mode
+
+Start dev mode.
+
+```bash
+npx sst dev
+```
+
+When it's done, it prints the function URL. Requests to it run your handler with LLRT on your machine, and a change to `handler.mjs` builds it again.
+
+```bash
+curl "https://<your-function-url>/?name=SST"
+```
+
+It returns `{"message":"Hello, SST!"}`. `/missing` returns a 404, `/?name=` a 400, and a `POST /` a 405.
+
+---
+
+## 5. Deploy your app
+
+Now let's deploy your app.
+
+```bash
+npx sst deploy
+```
+
+It prints the function URL, which now runs your handler with LLRT in Lambda. Try it with `curl` as above.
+
+When you're done, remove the app.
+
+```bash
+npx sst remove
+```

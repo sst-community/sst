@@ -167,6 +167,11 @@ var ErrProtectedDevStage = fmt.Errorf("cannot run sst dev on protected stage")
 var ErrPolicyViolation = fmt.Errorf("policy violations detected")
 var ErrPolicyConfigError = fmt.Errorf("policy configuration error")
 
+// ErrInterrupted is the cause the CLI cancels its context with when it gets
+// SIGINT or SIGTERM. The CLI also cancels that context when it stops for
+// another reason, such as its local server exiting, which isn't an interrupt.
+var ErrInterrupted = fmt.Errorf("interrupted")
+
 func (p *Project) ResolvePolicyPackPath(policyPath string) (string, error) {
 	return ResolvePolicyPack(p.PathRoot(), policyPath)
 }
