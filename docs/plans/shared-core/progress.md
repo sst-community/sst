@@ -2,6 +2,14 @@
 
 The log, newest first. The plan is [plan.md](plan.md).
 
+## 2026-12-21: `main` merged into `v5`, with #445, #447, #448, #449 and #438, and #445 ported
+
+- **`main` merged into `v5`** (`48633e02d`), up to `c2622393b`. It brings the engine's half of #445, `Aws.ApiGatewayMethods.List`, which both contracts serve; #447, which reports a Pulumi run that fails after its summary without an error as failed, and tells an interrupt from the CLI stopping for another reason; and #438, `sst eject` run in an SST app, which writes its stages as a plain Pulumi project and moves their state there. #438 leaves out the hooks of SST's parts that only run when they're created, like the `Vpc`'s NAT hooks, which closes what the entry of 2026-12-17 left open. The merge conflicted only in SST 4's frozen `ApiGatewayV1` and in `bun.mdx`, where it keeps `v5`'s. Every file of the engine is the same on both lines again.
+- **Left out:** the LLRT and Bun-on-Lambda examples (#448, #449) and their Get Started guides, which download the examples' files from `main`, as `v5` carries no examples and its docs don't link to them; and main's test of SST 4's `ApiGatewayV1`.
+- **Ported to SST 5's `ApiGatewayRest`** (`4d97d4dc7`): each deploy reads the REST API's methods over the CLI and adds a `sst:extraMethods` trigger, the hash of the ones the component doesn't make, so the deploy after the one that removes a route makes a deployment without it, and the path answers `403` instead of `500`. The trigger and its hash are SST 4's, so a stage moved from it keeps its deployment. The call is made only under SST's CLI, not under the mock or in a program Pulumi runs on its own. The docs leave out SST 4's `sst refresh` fix for a stage an earlier version left at `500`: SST 5's triggers leave out the empty settings a refresh fills in, so a refresh changes nothing there, and `aws apigateway create-deployment` is the fix. SST 4's frozen `ApiGatewayV1` takes main's change.
+- **Checked:** `tsc`, the platform suite (136 files, 4,704 tests), the REST API tests with `SST_TEST_PLAIN=1`, the API reports, the Go tests of the merged packages, the generated page and the docs build. 6 of the new test's 7 cases fail with the lookup taken out. No lab run: #445's lookup was checked on AWS with SST 4, and SST 5 makes the same call.
+- **Next:** #437, the page on ejecting an SST app, documents the command `v5` has now.
+
 ## 2026-12-18: `main` merged into `v5` with #442, and #442 ported
 
 - **`main` merged into `v5`** (`933fc50fa`), with #442: SST 4's `ApiGatewayV1` adds routes under an existing REST API resource with `parent`, and refuses a path that's both a `parent` and one the component creates, whichever route comes first. It changes only SST 4's component, so the merge keeps the frozen copy as it was and leaves out main's test.
