@@ -1,0 +1,131 @@
+---
+title: Bun on AWS Lambda with SST
+description: Run Bun on AWS Lambda with a custom runtime and SST.
+---
+
+This guide deploys a Bun function to AWS Lambda with a Function URL. Unlike our [Bun on AWS guide](/docs/start/aws/bun), which runs Bun in an ECS container, it uses Lambda's OS-only `provided.al2023` runtime and packages Bun as a [custom runtime](/docs/custom-runtimes/).
+
+:::tip[View source]
+You can [view the source](https://github.com/sst-community/sst/tree/main/examples/aws-bun-lambda-runtime) of this example in our repo.
+:::
+
+Before you get started, install [Bun](https://bun.sh/docs/installation) and make sure to [configure your AWS credentials](/docs/iam-credentials#credentials).
+
+---
+
+## How it works
+
+Lambda doesn't have a managed Bun runtime. On `provided.al2023`, it runs an executable named `bootstrap`, which takes invocations from the [Lambda Runtime API](https://docs.aws.amazon.com/lambda/latest/dg/runtimes-custom.html), calls your handler, and posts the response or the error back.
+
+The example has four files for this:
+
+- `runtime.ts` polls the Runtime API, calls the handler and reports its result.
+- `context.ts` builds the invocation context from the Runtime API's headers.
+- `handler.ts` is the function. It handles the Function URL's HTTP events.
+- `build-runtime.ts` compiles the other three into `.build/bootstrap` with `bun build --compile`. On a deploy it builds for Linux and the function's architecture; in `sst dev` it builds for your machine.
+
+Its `sst.config.ts` gives the function a runtime made with `sst.runtime`:
+
+```ts title="sst.config.ts"
+const bun = sst.runtime({
+  lambda: "provided.al2023",
+  build: { command: "bun build-runtime.ts", output: ".build" },
+  dev: { command: "./bootstrap" },
+  watch: ["runtime.ts", "handler.ts", "context.ts", "build-runtime.ts"],
+});
+
+const api = new sst.aws.Function("Api", {
+  runtime: bun,
+  handler: "bootstrap",
+  url: true,
+});
+```
+
+---
+
+## 1. Create a project
+
+Create a folder, install SST, and add Bun's types for your editor.
+
+```bash
+mkdir aws-bun-lambda && cd aws-bun-lambda
+bun add sst@npm:@sst-community/sst
+bun add -d @types/bun
+```
+
+Then download the example's files into it.
+
+```bash
+for file in sst.config.ts build-runtime.ts runtime.ts context.ts handler.ts tsconfig.json .gitignore; do
+  curl -fsSLO "https://raw.githubusercontent.com/sst-community/sst/main/examples/aws-bun-lambda-runtime/$file"
+done
+```
+
+To add the function to an app you already have, copy the four `.ts` files next to its `sst.config.ts`, and add the runtime and the function above to its `run` function.
+
+---
+
+## 2. Start dev mode
+
+```bash
+bunx sst dev
+```
+
+This deploys the function with a stub and runs `bootstrap` on your machine. Requests to the Function URL in the output come to it, and a change to one of the watched files builds and starts it again.
+
+---
+
+## 3. Deploy
+
+Stop dev mode, then deploy.
+
+```bash
+bunx sst deploy
+```
+
+SST runs `build-runtime.ts`, then deploys `.build/bootstrap` on `provided.al2023` in place of the stub. The output has the Function URL.
+
+---
+
+## 4. Try it
+
+Copy the Function URL from the output, without its trailing slash.
+
+```bash
+URL="https://<id>.lambda-url.<region>.on.aws"
+```
+
+```bash
+curl "$URL/?name=Bun"
+```
+
+```json
+{"message":"Hello, Bun!"}
+```
+
+The echo route takes a JSON object:
+
+```bash
+curl -X POST "$URL/echo" -H 'content-type: application/json' -d '{"message":"hello"}'
+```
+
+```json
+{"echo":{"message":"hello"}}
+```
+
+Malformed JSON returns a `400`, and an unknown path a `404`:
+
+```bash
+curl -i -X POST "$URL/echo" -H 'content-type: application/json' -d '{'
+curl -i "$URL/missing"
+```
+
+---
+
+## 5. Remove it
+
+```bash
+bunx sst remove
+```
+
+This removes the stage that dev mode and the deploy used. A stage named `production` would keep its resources, as the config's `removal` setting says.
