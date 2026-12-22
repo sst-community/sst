@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -40,6 +42,8 @@ type generator struct {
 	// Where a Worker's code is copied to, by its script, from the project's
 	// folder
 	workerFiles map[resource.URN]string
+	// Why the module can't make some of an SST app's own resources
+	keptWhy map[resource.URN]string
 }
 
 // projectPath is a path under the project's folder, written from it as
@@ -103,7 +107,7 @@ func (g *generator) decl(r *stateResource) (*decl, error) {
 		return nil, fmt.Errorf("%s is replaced with another resource (replaceWith), which sst eject doesn't write yet.", r.name())
 	case r.ReplacementTrigger != nil:
 		return nil, fmt.Errorf("%s has a replacement trigger, which sst eject doesn't write yet.", r.name())
-	case len(r.ResourceHooks) > 0:
+	case len(r.ResourceHooks) > 0 && !g.hooksDone(r):
 		return nil, fmt.Errorf("%s has resource hooks, which sst eject doesn't write yet.", r.name())
 	case r.ViewOf != "":
 		return nil, fmt.Errorf("%s is a view of another resource, which sst eject doesn't write yet.", r.name())
@@ -111,15 +115,41 @@ func (g *generator) decl(r *stateResource) (*decl, error) {
 	d.class = class
 	d.comment = g.buildComment(r)
 	var needs []resource.URN
-	if r.External {
+	if r.Type == stackReferenceType {
+		// Pulumi's SDK reads it, given the stack's name, and has no get()
+		name, ok := revealed(r.Inputs["name"]).(string)
+		if !ok {
+			name = r.ID
+		}
+		d.args = newObject()
+		d.args.set("name", literal{name})
+		d.opts, needs = g.options(r, nil)
+	} else if r.External {
 		d.external = true
 		d.id = literal{r.ID}
 		d.opts, needs = g.options(r, nil)
 	} else {
+		if r.Type == "docker-build:index:Image" && g.role[r.Parent] == roleComponent {
+			g.plan.Images = append(g.plan.Images, r.name())
+		}
 		used := map[resource.URN]bool{}
 		args, err := g.inputs(r, used)
 		if err != nil {
 			return nil, err
+		}
+		if handler := g.nodeFunction(r); handler == "" && r.Type == "aws:lambda/function:Function" && g.role[r.Parent] == roleComponent {
+			g.plan.Prebuilt = append(g.plan.Prebuilt, r.name())
+		} else if handler != "" {
+			if build := g.functionBuild(r); build != nil {
+				g.plan.Builds = append(g.plan.Builds, *build)
+			}
+			if g.shared.opts.Build {
+				// Built here, in place of SST's last build
+				for _, key := range []string{"handler", "s3Bucket", "s3Key", "s3ObjectVersion"} {
+					args.remove(key)
+				}
+				args.set(spread, raw(g.nodeBuildCall(r, handler)))
+			}
 		}
 		d.args = args
 		d.opts, needs = g.options(r, used)
@@ -133,17 +163,39 @@ func (g *generator) decl(r *stateResource) (*decl, error) {
 	return d, nil
 }
 
+var apiVersion = regexp.MustCompile(`^v[0-9]+((alpha|beta)[0-9]+)?$`)
+
+// stackReferenceType is another stack's outputs, which Pulumi's SDK reads
+// itself, with no package of a provider's
+const stackReferenceType = "pulumi:pulumi:StackReference"
+
 // class is the class Pulumi's package for a type has, like aws.lambda.Function
 // for aws:lambda/function:Function
 func (g *generator) class(token string) (string, error) {
+	if pkg, ok := providerPackage(token); ok {
+		return g.shared.imports[pkg] + ".Provider", nil
+	}
+	if token == stackReferenceType {
+		return "pulumi.StackReference", nil
+	}
 	parts := strings.Split(token, ":")
+	if strings.HasPrefix(token, dynamicPrefix) {
+		return "", fmt.Errorf("%s is a dynamic resource, whose provider is code in the program, which sst eject can't write from the state", token)
+	}
 	if len(parts) != 3 {
 		return "", fmt.Errorf("sst eject can't write a resource of type %s.", token)
 	}
 	alias := g.shared.imports[parts[0]]
-	module, _, _ := strings.Cut(parts[1], "/")
+	module, rest, _ := strings.Cut(parts[1], "/")
 	if module == "index" || module == "" {
 		return alias + "." + parts[2], nil
+	}
+	// After the module is the resource's own name, like lambda/function, or
+	// the version of its API, like Kubernetes' apps/v1, which its class is in.
+	// A group there is named without its domain, like networking.k8s.io.
+	if apiVersion.MatchString(rest) && !strings.EqualFold(rest, parts[2]) {
+		module, _, _ = strings.Cut(module, ".")
+		return alias + "." + module + "." + rest + "." + parts[2], nil
 	}
 	return alias + "." + module + "." + parts[2], nil
 }
@@ -182,6 +234,9 @@ func (at valueAt) where() string {
 func (g *generator) inputs(r *stateResource, used map[resource.URN]bool) (*object, error) {
 	values := withoutDefaults(r.Inputs)
 	delete(values, "tagsAll")
+	if _, ok := providerPackage(r.Type); ok {
+		values = providerInputs(values)
+	}
 	if added := g.addedEnv[r.URN]; added != nil {
 		values["environment"] = withEnvironment(values["environment"], added)
 	}
@@ -209,6 +264,75 @@ func (g *generator) inputs(r *stateResource, used map[resource.URN]bool) (*objec
 		result.set(key, value)
 	}
 	return result, nil
+}
+
+// providerPackage is the package of a provider's type, like aws for
+// pulumi:providers:aws
+func providerPackage(token string) (string, bool) {
+	return strings.CutPrefix(token, "pulumi:providers:")
+}
+
+// providerInputs are a provider's inputs as its class takes them. Its
+// version is the package's, and what's Pulumi's own starts with __. A
+// value that isn't a string is in the state as JSON, as Pulumi gives a
+// provider its config, and is given as the value: Pulumi writes it as JSON
+// again, so the state is the same.
+func providerInputs(values map[string]any) map[string]any {
+	result := map[string]any{}
+	for key, value := range values {
+		if key == "version" || strings.HasPrefix(key, "__") {
+			continue
+		}
+		parsed := fromJSONText(value)
+		// A name or an id that's all digits is a string to the provider
+		if number, ok := parsed.(json.Number); ok && (identifies(key) || strings.HasSuffix(strings.ToLower(key), "key") || strings.HasSuffix(strings.ToLower(key), "token") || key == "profile") {
+			parsed = number.String()
+		}
+		result[key] = parsed
+	}
+	return result
+}
+
+// fromJSONText is a value written as JSON, like "true" or `{"tags":{}}`, as
+// the value, a secret's too, and anything else as it is
+func fromJSONText(value any) any {
+	if wrapped, ok := value.(map[string]any); ok && wrapped[sig.Key] == sig.Secret {
+		var shown any
+		if text, ok := wrapped["plaintext"].(string); ok && json.Unmarshal([]byte(text), &shown) == nil {
+			if inner, ok := shown.(string); ok {
+				switch parsed := fromJSONText(inner).(type) {
+				case string:
+				default:
+					return asSecret(parsed)
+				}
+			}
+		}
+		return value
+	}
+	text, ok := value.(string)
+	if !ok || text == "" {
+		return value
+	}
+	switch text[0] {
+	case '{', '[', 't', 'f', '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+	default:
+		return value
+	}
+	if !json.Valid([]byte(text)) {
+		return value
+	}
+	// Its numbers as they're written, as the rest of the state's are
+	decoder := json.NewDecoder(strings.NewReader(text))
+	decoder.UseNumber()
+	var parsed any
+	if decoder.Decode(&parsed) != nil {
+		return value
+	}
+	switch parsed.(type) {
+	case map[string]any, []any, bool, json.Number:
+		return parsed
+	}
+	return value
 }
 
 // asSecret is a value as the state has a secret, with its value shown
@@ -287,6 +411,9 @@ func (g *generator) value(value any, key string, at valueAt) (expr, error) {
 			if kind == sig.Secret {
 				return g.secret(value, key, at)
 			}
+			if kind == sig.ArchiveSig && g.shared.opts.App {
+				return g.folder(value, at)
+			}
 			if kind == sig.AssetSig || kind == sig.ArchiveSig {
 				return nil, fmt.Errorf("%s takes a file at %s, which sst eject doesn't write yet.", at.r.name(), at.where())
 			}
@@ -323,7 +450,10 @@ func (g *generator) value(value any, key string, at valueAt) (expr, error) {
 		// checked out
 		if root := g.shared.opts.Root; root != "" && filepath.IsAbs(value) {
 			if rel, err := filepath.Rel(root, value); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return g.projectPath(rel), nil
+				// From the project's folder, which may be in Root
+				if rel, err = filepath.Rel(g.shared.opts.projectDir(), value); err == nil {
+					return g.projectPath(rel), nil
+				}
 			}
 		}
 		if parsed, ok := parseJSONText(value); ok {
@@ -498,7 +628,10 @@ func (g *generator) exactMatch(text, key string, at valueAt) expr {
 	}
 	var exact []candidate
 	for _, c := range g.candidates(at.deps) {
-		if c.value == text {
+		// A setting of the same name as the input's, like an Aurora cluster's
+		// engine on its instance, is copied from it rather than a reference to
+		// it, and its output may not have the input's type: it stays as it is
+		if c.value == text && (c.key != key || identifies(key)) {
 			exact = append(exact, c)
 		}
 	}
@@ -507,6 +640,18 @@ func (g *generator) exactMatch(text, key string, at valueAt) expr {
 		return raw(g.vars[best.urn] + "." + best.key)
 	}
 	return nil
+}
+
+// identifies is whether an input or output of that name names or finds a
+// resource, like an ARN, an id, a name or a URL, rather than setting it up
+func identifies(key string) bool {
+	lower := strings.ToLower(key)
+	for _, ending := range []string{"arn", "arns", "id", "ids", "name", "names", "identifier", "url", "endpoint", "address", "bucket"} {
+		if strings.HasSuffix(lower, ending) {
+			return true
+		}
+	}
+	return false
 }
 
 // bestOf is the output a value at key most likely is: the output of the
@@ -555,17 +700,26 @@ func bestOf(candidates []candidate, key string) (candidate, bool) {
 // refer to, which it then doesn't depend on again.
 func (g *generator) options(r *stateResource, used map[resource.URN]bool) (*object, []resource.URN) {
 	opts := newObject()
-	opts.set("parent", raw(g.vars[r.Parent]))
-	needs := []resource.URN{r.Parent}
+	var needs []resource.URN
+	// What an SST app made itself at its top level is in the stack, which
+	// Pulumi gives it
+	if parent, ok := g.vars[r.Parent]; ok {
+		opts.set("parent", raw(parent))
+		needs = append(needs, r.Parent)
+	}
 	if provider := r.providerURN(); containsURN(g.providers, provider) {
 		opts.set("provider", raw(g.vars[provider]))
-	} else if g.role[provider] == roleRegionProvider {
+	} else if role := g.role[provider]; role == roleRegionProvider || role == rolePart {
 		opts.set("provider", raw(g.vars[provider]))
 		needs = append(needs, provider)
 	}
 	var dependsOn array
 	seen := map[resource.URN]bool{}
-	for _, urn := range r.Dependencies {
+	// By name, as the order isn't kept and may differ between stacks, which
+	// then write the same list
+	deps := slices.Clone(r.Dependencies)
+	sort.SliceStable(deps, func(i, j int) bool { return g.vars[deps[i]] < g.vars[deps[j]] })
+	for _, urn := range deps {
 		name, ok := g.vars[urn]
 		if !ok || used[urn] || seen[urn] || urn == r.Parent {
 			continue
@@ -590,6 +744,9 @@ func (g *generator) options(r *stateResource, used map[resource.URN]bool) (*obje
 	if r.Protect {
 		opts.set("protect", literal{true})
 	}
+	if g.replacedByDeleting(r) {
+		opts.set("deleteBeforeReplace", literal{true})
+	}
 	if r.RetainOnDelete {
 		opts.set("retainOnDelete", literal{true})
 	}
@@ -599,7 +756,8 @@ func (g *generator) options(r *stateResource, used map[resource.URN]bool) (*obje
 	if len(r.ReplaceOnChanges) > 0 {
 		opts.set("replaceOnChanges", stringList(r.ReplaceOnChanges))
 	}
-	if len(r.AdditionalSecretOutputs) > 0 {
+	// A provider's are from its schema, and its options don't take them
+	if _, provider := providerPackage(r.Type); len(r.AdditionalSecretOutputs) > 0 && !provider {
 		opts.set("additionalSecretOutputs", stringList(r.AdditionalSecretOutputs))
 	}
 	if t := r.CustomTimeouts; t != nil && (t.Create > 0 || t.Update > 0 || t.Delete > 0) {

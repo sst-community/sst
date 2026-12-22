@@ -8,6 +8,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
@@ -77,11 +79,33 @@ func (r *stateResource) providerURN() resource.URN {
 }
 
 // madeAt is where the program made the resource, like index.ts:4: the first
-// place in the program's own files the state's stack trace has
-func (r *stateResource) madeAt() string {
+// place in the program's own files the state's stack trace has. An SST app's
+// config runs from .sst/platform, so Pulumi writes each of its frames as the
+// way back to the project followed by the file's URL; with root, the app's
+// folder, a frame in a file under it is the app's own, and one in .sst or
+// node_modules isn't.
+func (r *stateResource) madeAt(root string) string {
 	for _, frame := range r.StackTrace {
 		position, ok := strings.CutPrefix(frame.SourcePosition, "project:///")
-		if !ok || strings.HasPrefix(position, "file:") || strings.Contains(position, "node_modules/") {
+		if !ok {
+			continue
+		}
+		if i := strings.Index(position, "file:"); i >= 0 {
+			if root == "" {
+				continue
+			}
+			path, at, _ := strings.Cut(strings.TrimPrefix(position[i+len("file:"):], "//"), "#")
+			rel, err := filepath.Rel(root, filepath.FromSlash(path))
+			if err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+			rel = filepath.ToSlash(rel)
+			if strings.HasPrefix(rel, ".sst/") {
+				continue
+			}
+			position = rel + "#" + at
+		}
+		if strings.Contains(position, "node_modules/") {
 			continue
 		}
 		file, at, _ := strings.Cut(position, "#")
@@ -112,7 +136,7 @@ func readExport(data []byte) (*export, error) {
 func (g *generator) hasChildren(urn resource.URN) bool {
 	for _, r := range g.resources {
 		if r.Parent == urn {
-			if role := g.role[r.URN]; role == roleComponent || role == rolePart {
+			if role := g.role[r.URN]; role == roleComponent || role == rolePart || g.keptWhy[r.URN] != "" {
 				return true
 			}
 		}
@@ -120,8 +144,17 @@ func (g *generator) hasChildren(urn resource.URN) bool {
 	return false
 }
 
+var defaultProvider = regexp.MustCompile(`^default(_[0-9].*)?$`)
+
+// IsDefaultProvider is whether a provider is one Pulumi made itself, from the
+// stack's config: default, or default_7_54_0 by its version, in nothing. The
+// program can name one of its own so too, and its own is in the stack.
+func IsDefaultProvider(urn, parent resource.URN) bool {
+	return parent == "" && defaultProvider.MatchString(urn.Name())
+}
+
 func isDefaultProvider(r *stateResource) bool {
-	return strings.HasPrefix(r.name(), "default")
+	return IsDefaultProvider(r.URN, r.Parent)
 }
 
 func containsURN(list []resource.URN, urn resource.URN) bool {

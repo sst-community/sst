@@ -31,15 +31,25 @@ func Find(neededFor string) (string, error) {
 // what it printed, or an error with the first line of what it said went
 // wrong, after the command: "pulumi stack export: ..."
 func Run(cli, dir string, stdin io.Reader, args ...string) ([]byte, error) {
+	return RunWith(cli, dir, nil, stdin, args...)
+}
+
+// RunWith is Run with more in pulumi's environment, like
+// PULUMI_BACKEND_URL=s3://state, which goes before what the shell has
+func RunWith(cli, dir string, env []string, stdin io.Reader, args ...string) ([]byte, error) {
 	cmd := process.Command(cli, append(args, "--non-interactive")...)
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "PULUMI_SKIP_UPDATE_CHECK=true")
+	cmd.Env = append(append(os.Environ(), "PULUMI_SKIP_UPDATE_CHECK=true"), env...)
 	cmd.Stdin = stdin
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
 		message := strings.TrimPrefix(FirstLine(stderr.String()), "error: ")
+		// A list, like "2 errors occurred:", is said in full
+		if strings.HasSuffix(message, ":") {
+			message = strings.TrimPrefix(strings.TrimSpace(stderr.String()), "error: ")
+		}
 		if message == "" {
 			message = err.Error()
 		}
@@ -81,6 +91,9 @@ type Project struct {
 	// Main is the program's entry, from the project's folder, or "" for the
 	// runtime's own
 	Main string
+	// Backend is the backend it names, or "" for the one pulumi is logged in
+	// to
+	Backend string
 }
 
 // ReadProject reads a Pulumi project's Pulumi.yaml
@@ -98,11 +111,14 @@ func ParseProject(data []byte) (Project, error) {
 		Name    string    `yaml:"name"`
 		Runtime yaml.Node `yaml:"runtime"`
 		Main    string    `yaml:"main"`
+		Backend struct {
+			URL string `yaml:"url"`
+		} `yaml:"backend"`
 	}
 	if err := yaml.Unmarshal(data, &parsed); err != nil {
 		return Project{}, err
 	}
-	project := Project{Name: parsed.Name, Main: parsed.Main}
+	project := Project{Name: parsed.Name, Main: parsed.Main, Backend: parsed.Backend.URL}
 	switch parsed.Runtime.Kind {
 	case yaml.ScalarNode:
 		project.Runtime = parsed.Runtime.Value
