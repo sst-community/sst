@@ -29,6 +29,8 @@ import { DnsValidatedCertificate } from "./dns-validated-certificate";
 import { ApiGatewayV1IntegrationRoute } from "./apigatewayv1-integration-route";
 import { ApiGatewayV1UsagePlan } from "./apigatewayv1-usage-plan";
 import { useProvider } from "../../../../../src/components/aws/helpers/provider";
+import { rpc } from "../../../../../src/components/rpc/rpc";
+import crypto from "crypto";
 
 export interface ApiGatewayV1DomainArgs {
   /**
@@ -1507,6 +1509,32 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
    *
    * Your routes won't be added if this isn't called after you've added them. This
    * is due to a quirk in the way API Gateway V1 is created internally.
+   *
+   * :::note
+   * After you remove a route, its path answers `500` until the next deploy.
+   * :::
+   *
+   * API Gateway takes the new deployment before the removed route is deleted, so
+   * the stage keeps the route without its function. The next `sst deploy` finds
+   * that the route is gone from the API and makes a fresh deployment. Run
+   * `sst deploy` again and wait about a minute for the stage to settle, then the
+   * path answers `403` like any path the API doesn't have.
+   *
+   * A stage left this way by an earlier version of SST keeps answering `500`,
+   * since the route's methods are already gone from the API and the next deploy
+   * can't see them. Run `sst refresh` and then `sst deploy`. The refresh
+   * rewrites the stored state of the API's methods and integrations, which the
+   * deployment's triggers are made from, so the deploy makes a fresh deployment.
+   * This works once: a stage that was refreshed before has nothing new to write.
+   * If `sst diff` after the refresh doesn't show `ApiDeployment`, run
+   * `aws apigateway create-deployment --rest-api-id <id> --stage-name <stage>`.
+   *
+   * To find removed routes, each deploy reads the methods the API has on AWS.
+   * Methods this component doesn't make, like ones made by hand or by another app
+   * on an imported API, make one fresh deployment when they appear, change, or go
+   * away. The deploy after that has no changes. If the methods can't be read, for
+   * example without the `apigateway:GET` permission, the deploy goes on and SST
+   * shows a warning.
    */
   public deploy() {
     const name = this.constructorName;
@@ -1705,23 +1733,107 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
         ),
       );
 
+      const extraMethods = lookUpExtraMethods();
+
       return new apigateway.Deployment(
         ...transform(
           args.transform?.deployment,
           `${name}Deployment`,
           {
             restApi: api.id,
-            triggers: all([resourcesSanitized]).apply(([resources]) =>
-              Object.fromEntries(
-                resources.map((resource) => [
-                  resource.urn,
-                  JSON.stringify(resource),
-                ]),
-              ),
+            triggers: all([resourcesSanitized, extraMethods]).apply(
+              ([resources, extraMethods]) => ({
+                ...Object.fromEntries(
+                  resources.map((resource) => [
+                    resource.urn,
+                    JSON.stringify(resource),
+                  ]),
+                ),
+                // only there when the API has methods the program doesn't
+                // make, so an API that matches the program has no diff
+                ...(extraMethods
+                  ? { [EXTRA_METHODS_TRIGGER]: extraMethods }
+                  : {}),
+              }),
             ),
           },
           { parent },
         ),
+      );
+    }
+
+    // A removed route's method is deleted at the end of the deploy, after the
+    // new deployment was taken with the method still in it, so the stage
+    // keeps answering for it. This reads the methods the REST API has on AWS
+    // now and hashes the ones the program doesn't make: during the deploy
+    // that removes a route, its method is still there and the hash is added;
+    // on the next deploy it's gone, the hash changes, and a new deployment is
+    // taken without it. Methods made elsewhere, by hand or by another app,
+    // keep the same hash, so they make one new deployment when they appear,
+    // change or go away. When the methods can't be listed, nothing is added
+    // and the user is told.
+    function lookUpExtraMethods() {
+      const declared = all([
+        corsRoutes.apply((corsRoutes) =>
+          all(
+            corsRoutes.map(({ method }) =>
+              all([method.resourceId, method.httpMethod]),
+            ),
+          ),
+        ),
+        all(
+          routes.map((route) =>
+            route.nodes.method.apply((method) =>
+              all([method.resourceId, method.httpMethod]),
+            ),
+          ),
+        ),
+      ]).apply(([corsMethods, routeMethods]) =>
+        [...corsMethods, ...routeMethods].map(
+          ([resourceId, httpMethod]) => `${resourceId} ${httpMethod}`,
+        ),
+      );
+
+      return all([api.id, region, declared]).apply(
+        async ([restApiId, region, declared]) => {
+          // only SST's CLI serves the call; without it there's nothing to ask
+          if (!process.env.SST_SERVER) return undefined;
+          let result: {
+            methods?: {
+              resourceId: string;
+              path: string;
+              httpMethod: string;
+            }[];
+            warning?: string;
+          };
+          try {
+            result = await rpc.call("Aws.ApiGatewayMethods.List", {
+              restApiId,
+              region,
+            });
+          } catch (error: any) {
+            result = {
+              warning: `Couldn't list the methods of REST API ${restApiId}: ${error?.message ?? error}`,
+            };
+          }
+          if (result?.warning) {
+            console.warn(
+              `${name}: ${result.warning}. A route removed from this API can keep answering 500 until a deploy that changes the API.`,
+            );
+            return undefined;
+          }
+
+          const made = new Set(declared);
+          const extra = (result?.methods ?? [])
+            .filter((m) => !made.has(`${m.resourceId} ${m.httpMethod}`))
+            .map((m) => `${m.httpMethod} ${m.path} ${m.resourceId}`)
+            .sort();
+          if (extra.length === 0) return undefined;
+          return crypto
+            .createHash("sha256")
+            .update(extra.join("\n"))
+            .digest("hex");
+        },
       );
     }
 
@@ -1891,6 +2003,10 @@ export class ApiGatewayV1 extends Component implements Link.Linkable {
     };
   }
 }
+
+// The deployment trigger that holds the hash of the methods the REST API has
+// that the program doesn't make
+const EXTRA_METHODS_TRIGGER = "sst:extraMethods";
 
 const __pulumiType = "sst:aws:ApiGatewayV1";
 
