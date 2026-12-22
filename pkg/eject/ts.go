@@ -48,6 +48,24 @@ func newObject() *object {
 	return &object{values: map[string]expr{}}
 }
 
+func (o *object) remove(key string) {
+	if _, ok := o.values[key]; !ok {
+		return
+	}
+	delete(o.values, key)
+	for i, k := range o.keys {
+		if k == key {
+			o.keys = append(o.keys[:i], o.keys[i+1:]...)
+			break
+		}
+	}
+}
+
+// spread is the key of what's spread in an object, like ...nodeBuild(), the
+// same in every stack, so that what's spread is merged as any value is
+const spread = "..."
+
+// set sets a key's value
 func (o *object) set(key string, value expr) {
 	if _, ok := o.values[key]; !ok {
 		o.keys = append(o.keys, key)
@@ -100,6 +118,9 @@ func (o *object) ts(indent string) string {
 	short := true
 	for i, key := range o.keys {
 		entries[i] = tsKey(key) + ": " + o.values[key].ts(inner)
+		if key == spread {
+			entries[i] = spread + o.values[key].ts(inner)
+		}
 		if strings.Contains(entries[i], "\n") {
 			short = false
 		}

@@ -45,6 +45,17 @@ type ejector struct {
 	parentArgs    map[string]string
 	// What it is, for what the eject says
 	takes map[string]string
+	// Where each part is in what the module's function returns, by key
+	paths map[string]string
+}
+
+// propertyPath is how TypeScript reads a property of an object: .name, or
+// ["name"] where it isn't an identifier
+func propertyPath(name string) string {
+	if identifier.MatchString(name) {
+		return "." + name
+	}
+	return "[" + quote(name) + "]"
 }
 
 // decl is how one stack has something the module makes
@@ -108,7 +119,14 @@ func (e *ejector) name() {
 			if g.role[r.URN] != rolePart {
 				continue
 			}
+			// Pulumi's own, which every module imports
+			if r.Type == stackReferenceType {
+				continue
+			}
 			pkg, _, _ := strings.Cut(r.Type, ":")
+			if provider, ok := providerPackage(r.Type); ok {
+				pkg = provider
+			}
 			if _, ok := e.imports[pkg]; !ok {
 				alias := varName(pkg)
 				e.imports[pkg] = alias
@@ -145,7 +163,7 @@ func (e *ejector) name() {
 			if _, ok := e.names[key]; !ok {
 				name := varName(r.name())
 				if g.role[r.URN] == roleRegionProvider {
-					name = varName("aws " + strings.TrimPrefix(r.name(), regionProviderPrefix))
+					name = varName("aws " + strings.TrimPrefix(r.name(), RegionProviderPrefix))
 				}
 				e.names[key] = e.unique(name)
 				e.order = append(e.order, key)
@@ -290,8 +308,8 @@ func (e *ejector) module() (string, error) {
 
 	// What it returns: each component's parts, by the names its component
 	// gave them, with a component in it as one of its parts
-	var parts func(key string) *object
-	parts = func(key string) *object {
+	var parts func(key, path string) *object
+	parts = func(key, path string) *object {
 		result := newObject()
 		for _, child := range children[key] {
 			k := partKey(nameOfKey(key), nameOfKey(child))
@@ -299,16 +317,29 @@ func (e *ejector) module() (string, error) {
 				k = fmt.Sprintf("%s%d", partKey(nameOfKey(key), nameOfKey(child)), n)
 			}
 			if len(children[child]) > 0 || e.kindOf(child) == roleComponent {
-				result.set(k, parts(child))
+				result.set(k, parts(child, path+propertyPath(k)))
 			} else {
 				result.set(k, raw(e.names[child]))
+				e.paths[child] = path + propertyPath(k)
 			}
 		}
 		return result
 	}
 	result := newObject()
 	for _, group := range groups {
-		result.set(nameOfKey(group), parts(group))
+		// One the app made can have the name of one of SST's components, as
+		// they're of two types
+		k := nameOfKey(group)
+		for n := 2; result.values[k] != nil; n++ {
+			k = fmt.Sprintf("%s%d", nameOfKey(group), n)
+		}
+		// What an SST app made itself at its top level is a part alone
+		if e.kindOf(group) == rolePart {
+			result.set(k, raw(e.names[group]))
+			e.paths[group] = propertyPath(k)
+			continue
+		}
+		result.set(k, parts(group, propertyPath(k)))
 	}
 
 	var stacks []string
@@ -346,7 +377,10 @@ func (e *ejector) module() (string, error) {
 	}
 	sort.Strings(pkgs)
 	for _, pkg := range pkgs {
-		fmt.Fprintf(&b, "import * as %s from %s;\n", e.imports[pkg], quote("@pulumi/"+pkg))
+		fmt.Fprintf(&b, "import * as %s from %s;\n", e.imports[pkg], quote(e.opts.Package(pkg)))
+	}
+	if e.opts.Build && e.nodeBuild {
+		fmt.Fprintf(&b, "import { nodeBuild } from %s;\n", quote("./"+strings.TrimSuffix(BuildFile, ".ts")))
 	}
 	if m.usesConfig {
 		fmt.Fprintf(&b, "\nconst config = new pulumi.Config(%s);\n", quote(ConfigNamespace))
@@ -451,7 +485,7 @@ func (e *ejector) declaration(m *merger, key string, in []int, present []*decl) 
 	var build func(indent string) string
 	switch first.kind {
 	case roleRegionProvider:
-		region := quote(strings.TrimPrefix(first.r.name(), regionProviderPrefix))
+		region := quote(strings.TrimPrefix(first.r.name(), RegionProviderPrefix))
 		build = func(string) string { return "regionProvider(" + region + ")" }
 	case roleComponent:
 		build = func(string) string {
@@ -508,9 +542,18 @@ func (e *ejector) declaration(m *merger, key string, in []int, present []*decl) 
 	}
 
 	var b strings.Builder
-	if first.kind == roleComponent && first.parent == "" {
+	top := first.parent == "" && first.programParent == ""
+	if top && (first.kind == roleComponent || first.kind == rolePart) {
 		text := fmt.Sprintf("%s, SST's %s", first.r.name(), first.r.Type)
-		if at := first.r.madeAt(); at != "" {
+		switch {
+		case first.kind == rolePart && strings.HasPrefix(first.r.Type, "pulumi:providers:"):
+			text = fmt.Sprintf("%s, a provider the app made itself (%s)", first.r.name(), first.r.Type)
+		case first.kind == rolePart:
+			text = fmt.Sprintf("%s, a %s the app made itself", first.r.name(), first.r.Type)
+		case !strings.HasPrefix(first.r.Type, "sst:"):
+			text = fmt.Sprintf("%s, the app's own %s", first.r.name(), first.r.Type)
+		}
+		if at := first.r.madeAt(e.opts.Root); at != "" {
 			text += ", made at " + at
 		}
 		if e.conditional(key) {

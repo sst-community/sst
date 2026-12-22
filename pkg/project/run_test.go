@@ -1,6 +1,7 @@
 package project
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -216,5 +217,90 @@ func TestACorruptedStateIsAnErrorOfTheRun(t *testing.T) {
 	}
 	if corrupted.Message != "Your app state is corrupted." || len(corrupted.Help) != 2 || !strings.Contains(corrupted.Help[0], "sst state repair") {
 		t.Errorf("the error isn't the one SST gives a corrupted state: %+v", corrupted)
+	}
+}
+
+func TestWithUnreportedFailure(t *testing.T) {
+	diagnostic := Error{Message: "resource update failed"}
+	cases := []struct {
+		name          string
+		errors        []Error
+		exitCode      int
+		finished      bool
+		policyFailure bool
+		cancelled     bool
+		want          []Error
+		wantFinished  bool
+	}{
+		{"successful run", nil, 0, true, false, false, nil, true},
+		{"structured error", []Error{diagnostic}, 1, true, false, false, []Error{diagnostic}, true},
+		{"interrupted run", nil, 1, false, false, true, nil, false},
+		{"cancelled after summary", nil, 1, true, false, true, nil, false},
+		{"policy failure", nil, 1, true, true, false, nil, true},
+		{
+			"failed run without diagnostic",
+			nil,
+			1,
+			true,
+			false,
+			false,
+			[]Error{{
+				Message: "Pulumi failed with exit code 1 but reported no error.",
+				Help:    []string{"For more details, check .sst/log/pulumi.log and .sst/log/pulumi.err.log."},
+			}},
+			true,
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, finished := withUnreportedFailure(
+				c.errors,
+				c.exitCode,
+				c.finished,
+				c.policyFailure,
+				c.cancelled,
+			)
+			if !reflect.DeepEqual(got, c.want) || finished != c.wantFinished {
+				t.Errorf("got errors=%+v finished=%t, want errors=%+v finished=%t", got, finished, c.want, c.wantFinished)
+			}
+		})
+	}
+}
+
+// The CLI cancels its context with ErrInterrupted on Ctrl-C, and with no cause
+// when its local server exits. A run that fails after its summary while the
+// server exits is a failure: it gets the fallback error, not "Interrupted".
+func TestOnlyAnInterruptKeepsAFailedRunInterrupted(t *testing.T) {
+	fallback := []Error{{
+		Message: "Pulumi failed with exit code 1 but reported no error.",
+		Help:    []string{"For more details, check .sst/log/pulumi.log and .sst/log/pulumi.err.log."},
+	}}
+
+	serverExit, cancel := context.WithCancelCause(context.Background())
+	cancel(nil)
+	run, stop := context.WithCancel(serverExit)
+	defer stop()
+	if interrupted(run) {
+		t.Error("a context cancelled when the local server exits counts as an interrupt")
+	}
+	got, finished := withUnreportedFailure(nil, 1, true, false, interrupted(run))
+	if !reflect.DeepEqual(got, fallback) || !finished {
+		t.Errorf("server exit: got errors=%+v finished=%t, want the fallback error and finished", got, finished)
+	}
+
+	interrupt, cancel := context.WithCancelCause(context.Background())
+	cancel(ErrInterrupted)
+	run, stop = context.WithCancel(interrupt)
+	defer stop()
+	if !interrupted(run) {
+		t.Error("a context cancelled by an interrupt doesn't count as one")
+	}
+	got, finished = withUnreportedFailure(nil, 1, true, false, interrupted(run))
+	if len(got) != 0 || finished {
+		t.Errorf("interrupt: got errors=%+v finished=%t, want no errors and not finished", got, finished)
+	}
+
+	if interrupted(context.Background()) {
+		t.Error("a context that isn't cancelled counts as an interrupt")
 	}
 }

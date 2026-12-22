@@ -791,6 +791,18 @@ loop:
 		if data, err := os.ReadFile(pulumiStderr.Name()); err == nil {
 			errors = withCorruptedState(errors, string(data))
 		}
+		// A post-summary failure bypasses the stderr fallback above. An
+		// interrupted run can still produce a summary, so it stays interrupted.
+		// The context is also cancelled when the local server exits, which is
+		// a failure, not an interrupt.
+		policyFailure := hasPolicyViolations || (hasPolicyFlag && !hasPolicyEvents)
+		errors, finished = withUnreportedFailure(
+			errors,
+			cmd.ProcessState.ExitCode(),
+			finished,
+			policyFailure,
+			interrupted(ctx),
+		)
 	}
 
 	if journaled != nil {
@@ -1015,4 +1027,24 @@ func withCorruptedState(errors []Error, stderr string) []Error {
 		}
 	}
 	return append(errors, corrupted)
+}
+
+// Whether the run's context was cancelled by an interrupt (Ctrl-C or
+// SIGTERM), as the CLI does with ErrInterrupted, rather than for another
+// reason.
+func interrupted(ctx context.Context) bool {
+	return errors.Is(context.Cause(ctx), ErrInterrupted)
+}
+
+func withUnreportedFailure(errors []Error, exitCode int, finished, policyFailure, cancelled bool) ([]Error, bool) {
+	if cancelled {
+		finished = false
+	}
+	if exitCode <= 0 || !finished || policyFailure || len(errors) > 0 {
+		return errors, finished
+	}
+	return append(errors, Error{
+		Message: fmt.Sprintf("Pulumi failed with exit code %d but reported no error.", exitCode),
+		Help:    []string{"For more details, check .sst/log/pulumi.log and .sst/log/pulumi.err.log."},
+	}), finished
 }

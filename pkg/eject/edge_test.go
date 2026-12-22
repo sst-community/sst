@@ -249,3 +249,78 @@ func TestBuildKeepsTheDependencyOfASecretItWritesInTheConfig(t *testing.T) {
 		t.Errorf("apiUrlInvoke doesn't depend on apiLogGroup:\n%s", declaration)
 	}
 }
+
+// A part's dependencies, in another order in another stack, as Pulumi doesn't
+// keep their order, are one list in the module, not one by stack for each
+// place in it
+func TestBuildWritesDependenciesInOneOrder(t *testing.T) {
+	order := func(shown []byte, stage string, names ...string) []byte {
+		var parsed map[string]any
+		if err := json.Unmarshal(shown, &parsed); err != nil {
+			t.Fatal(err)
+		}
+		var deps []any
+		for _, name := range names {
+			deps = append(deps, "urn:pulumi:"+stage+"::shop::sst:aws:Bucket$aws:s3/"+name)
+		}
+		for _, r := range parsed["deployment"].(map[string]any)["resources"].([]any) {
+			r := r.(map[string]any)
+			if strings.HasSuffix(r["urn"].(string), "::ApiRole") {
+				r["dependencies"] = deps
+			}
+		}
+		data, err := json.Marshal(parsed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	dev := order(readFixture(t), "dev", "bucketPolicy:BucketPolicy::FilesPolicy", "bucketPublicAccessBlock:BucketPublicAccessBlock::FilesPublicAccessBlock")
+	prod := order(prodFixture(t), "prod", "bucketPublicAccessBlock:BucketPublicAccessBlock::FilesPublicAccessBlock", "bucketPolicy:BucketPolicy::FilesPolicy")
+	plan, err := build(t, dev, StackState{Stack: "acme/shop/prod", Shown: prod})
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := strings.Index(plan.Module, `"ApiRole"`)
+	if start < 0 {
+		t.Fatalf("no ApiRole in the module:\n%s", plan.Module)
+	}
+	role := plan.Module[start:]
+	role = role[:strings.Index(role, "\n  );")]
+	if !strings.Contains(role, "dependsOn: [filesPolicy, filesPublicAccessBlock]") {
+		t.Errorf("the role's dependencies aren't one list:\n%s", role)
+	}
+}
+
+// A setting of the same name as an output of what the part depends on, like
+// an Aurora instance's engine, which its cluster has too, is written as it
+// is: the output may not have the input's type
+func TestBuildKeepsASettingOfTheSameNameAsItIs(t *testing.T) {
+	shown := editFixture(t, func(resources []map[string]any) []map[string]any {
+		for _, r := range resources {
+			switch name := r["urn"].(string); {
+			case strings.HasSuffix(name, "::FilesBucket"):
+				r["outputs"].(map[string]any)["description"] = "files of the shop"
+			case strings.HasSuffix(name, "::ApiRole"):
+				r["inputs"].(map[string]any)["description"] = "files of the shop"
+				deps, _ := r["propertyDependencies"].(map[string]any)
+				if deps == nil {
+					deps = map[string]any{}
+					r["propertyDependencies"] = deps
+				}
+				deps["description"] = []any{"urn:pulumi:dev::shop::sst:aws:Bucket$aws:s3/bucket:Bucket::FilesBucket"}
+			}
+		}
+		return resources
+	})
+	plan, err := build(t, shown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(plan.Module, `description: "files of the shop"`) {
+		t.Errorf("the description isn't written as it is:\n%s", plan.Module)
+	}
+	if strings.Contains(plan.Module, "filesBucket.description") {
+		t.Error("the description refers to the bucket's")
+	}
+}

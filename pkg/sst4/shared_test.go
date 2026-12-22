@@ -102,6 +102,20 @@ func TestSharedNatAddressReleaseFields(t *testing.T) {
 	}
 }
 
+// Nor is the ApiGatewayV1's method list: its fields are pinned to what the
+// component sends and reads (aws/apigatewayv1.ts on main)
+func TestSharedApiGatewayMethodsFields(t *testing.T) {
+	if fields := jsonFields(resource.ApiGatewayMethodsInputs{}); !reflect.DeepEqual(fields, []string{"region", "restApiId"}) {
+		t.Errorf("the inputs are %v", fields)
+	}
+	if fields := jsonFields(resource.ApiGatewayMethodsOutputs{Warning: "w"}); !reflect.DeepEqual(fields, []string{"methods", "warning"}) {
+		t.Errorf("the outputs are %v", fields)
+	}
+	if fields := jsonFields(resource.ApiGatewayMethod{}); !reflect.DeepEqual(fields, []string{"httpMethod", "path", "resourceId"}) {
+		t.Errorf("a method is %v", fields)
+	}
+}
+
 func withoutProvider(values map[string]interface{}) map[string]interface{} {
 	result := map[string]interface{}{}
 	for key, value := range values {

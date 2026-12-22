@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -40,7 +41,7 @@ const (
 const (
 	// The AWS provider SST makes for a region, followed by the region
 	// (aws/helpers/provider.ts)
-	regionProviderPrefix = "AwsProvider.sst."
+	RegionProviderPrefix = "AwsProvider.sst."
 	// The key links are encrypted with (aws/helpers/function-shared.ts)
 	linkKeyName = "LambdaEncryptionKey"
 	// The dev stub's code, followed by its region and bundle (aws/function.ts)
@@ -78,6 +79,121 @@ var ownResources = map[string]string{
 	"sst:vercel:DnsRecord":                 "a DNS record, like the CAA record a certificate needs, which stays: SST's never deletes one",
 }
 
+// ssrSites are SST's components that serve a site with a function whose
+// code is the site's own build, from its framework, which nodeBuild()
+// doesn't make (the components that extend SsrSite, in aws/ssr-site.ts)
+var ssrSites = map[string]bool{
+	"sst:aws:Analog": true, "sst:aws:Astro": true, "sst:aws:Nextjs": true,
+	"sst:aws:Nuxt": true, "sst:aws:React": true, "sst:aws:Remix": true,
+	"sst:aws:SolidStart": true, "sst:aws:SvelteKit": true, "sst:aws:TanstackStart": true,
+}
+
+// siteCommandType is the command SST builds a site with as it deploys
+// (aws/helpers/site-builder.ts). It's done once the site is built, and its
+// environment is the deploying shell's, so it leaves the state.
+const siteCommandType = "command:local:Command"
+
+// dynamicPrefix starts the type of a dynamic resource, whose provider is
+// code in the program
+const dynamicPrefix = "pulumi-nodejs:"
+
+// deletesFirst are the types of the parts SST's components replace by
+// deleting first (deleteBeforeReplace), as the cloud takes one at a time. The
+// state doesn't say which are, so the eject knows them by type.
+var deletesFirst = map[string]bool{
+	"aws:cognito/userPoolDomain:UserPoolDomain": true,
+	"aws:efs/mountTarget:MountTarget":           true,
+	"aws:rds/instance:Instance":                 true,
+}
+
+// replacedByDeleting is whether one of SST's components made the part so
+// that it's deleted before it's replaced
+func (g *generator) replacedByDeleting(r *stateResource) bool {
+	parent := g.byURN[r.Parent]
+	if !deletesFirst[r.Type] || parent == nil || !strings.HasPrefix(parent.Type, "sst:") {
+		return false
+	}
+	// A read replica isn't
+	return r.Inputs["replicateSourceDb"] == nil
+}
+
+// hooksDone is whether the hooks of one of SST's parts only run when it's
+// created, which is done, like the Vpc's, which free a NAT's Elastic IPs when
+// `nat` switches. They're SST's CLI's to run, and the module leaves them out.
+func (g *generator) hooksDone(r *stateResource) bool {
+	if g.appsOwn(r) {
+		return false
+	}
+	for kind := range r.ResourceHooks {
+		if kind != string(resource.BeforeCreate) && kind != string(resource.AfterCreate) {
+			return false
+		}
+	}
+	return true
+}
+
+// customKubernetes is a resource of a group with a domain, which is a custom
+// one's but for Kubernetes' own and Helm's
+var customKubernetes = regexp.MustCompile(`^kubernetes:[^/:]*\.[^/:]*/`)
+
+// unwritable is why the module can't make one of an SST app's own resources,
+// or "" when it can. It's then kept in the state, protected.
+func unwritable(r *stateResource) string {
+	switch {
+	case strings.HasPrefix(r.Type, dynamicPrefix):
+		return "its provider is code in sst.config.ts"
+	case customKubernetes.MatchString(r.Type) && !strings.Contains(r.Type, "k8s.io/") && !strings.HasPrefix(r.Type, "kubernetes:helm.sh/"):
+		return "it's a custom resource of Kubernetes', which Pulumi's package has no class for"
+	case hasFile(r.Inputs):
+		return "it takes a file or a folder"
+	case len(r.ReplaceWith) > 0:
+		return "it's replaced with another resource (replaceWith)"
+	case r.ReplacementTrigger != nil:
+		return "it has a replacement trigger"
+	case len(r.ResourceHooks) > 0:
+		return "it has resource hooks"
+	case r.ViewOf != "":
+		return "it's a view of another resource"
+	}
+	return ""
+}
+
+// appsOwn is whether an SST app made the resource itself, in a component of
+// its own, and not in one of SST's
+func (g *generator) appsOwn(r *stateResource) bool {
+	if !g.shared.opts.App {
+		return false
+	}
+	for in := g.byURN[r.Parent]; in != nil; in = g.byURN[in.Parent] {
+		if strings.HasPrefix(in.Type, "sst:") {
+			return false
+		}
+	}
+	return true
+}
+
+// hasFile is whether a value has a Pulumi asset or archive in it
+func hasFile(value any) bool {
+	switch value := revealed(value).(type) {
+	case map[string]any:
+		if kind, _ := value[sig.Key].(string); kind == sig.AssetSig || kind == sig.ArchiveSig {
+			return true
+		}
+		for _, v := range value {
+			if hasFile(v) {
+				return true
+			}
+		}
+	case []any:
+		for _, v := range value {
+			if hasFile(v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // The type of Pulumi's resource the module makes a Worker's workers.dev URL
 // with, in place of SST's
 const subdomainType = "cloudflare:index/workersScriptSubdomain:WorkersScriptSubdomain"
@@ -108,8 +224,12 @@ func (g *generator) classify() error {
 			g.role[r.URN] = roleProgram
 		case r.Type == "pulumi:providers:sst":
 			g.remove(r, "SST's provider, which SST's own resources were made with")
-		case r.Type == "pulumi:providers:aws" && r.Parent == stack && strings.HasPrefix(name, regionProviderPrefix):
+		case r.Type == "pulumi:providers:aws" && r.Parent == stack && strings.HasPrefix(name, RegionProviderPrefix):
 			g.role[r.URN] = roleRegionProvider
+		case g.shared.opts.App && strings.HasPrefix(r.Type, "pulumi:providers:") && !isDefaultProvider(r):
+			// A provider an SST app made itself, which the module makes the
+			// same way, with the inputs it was made with
+			g.role[r.URN] = rolePart
 		case strings.HasPrefix(r.Type, "pulumi:providers:"):
 			if inComponent {
 				return fmt.Errorf("%s, one of SST's components, made a provider of its own, %s, which sst eject doesn't write yet.", r.Parent.Name(), name)
@@ -117,7 +237,7 @@ func (g *generator) classify() error {
 			g.role[r.URN] = roleProgram
 		case !r.Custom && r.Type == "sst:sst:LinkRef":
 			g.remove(r, "a record of what links to "+strings.TrimSuffix(name, "LinkRef")+", with nothing in the cloud")
-		case !r.Custom && (strings.HasPrefix(r.Type, "sst:") || inComponent):
+		case !r.Custom && (strings.HasPrefix(r.Type, "sst:") || inComponent || (g.shared.opts.App && r.Parent == stack)):
 			// In one of the program's own components: the module is given it
 			if r.Parent != stack && !inComponent && !containsURN(g.parents, r.Parent) {
 				g.parents = append(g.parents, r.Parent)
@@ -127,7 +247,7 @@ func (g *generator) classify() error {
 			}
 			g.role[r.URN] = roleComponent
 			if !inComponent {
-				g.components = append(g.components, Component{Name: name, Type: r.Type, MadeAt: r.madeAt()})
+				g.components = append(g.components, Component{Name: name, Type: r.Type, MadeAt: r.madeAt(g.shared.opts.Root)})
 			}
 		case r.Custom && r.providerURN().Type() == "pulumi:providers:sst" && r.Type == envUpdateType:
 			// addEnvironment's: what it added goes in the function's
@@ -170,8 +290,13 @@ func (g *generator) classify() error {
 			g.remove(r, "the key SST encrypts links with, with nothing in the cloud: each function has it in its environment")
 		case r.Custom && r.Parent == stack && strings.HasPrefix(name, devStubCodePrefix):
 			return fmt.Errorf("The %q stack has been deployed by sst dev, and its state still has the stub's code. Run `pulumi up` first, then eject.", g.plan.Name)
+		case r.Custom && inComponent && r.Type == siteCommandType && strings.HasPrefix(g.byURN[r.Parent].Type, "sst:"):
+			g.remove(r, "the command that built the site, which is done, with nothing in the cloud")
+		case r.Custom && inComponent && g.appsOwn(r) && unwritable(r) != "":
+			g.role[r.URN] = roleProgram
+			g.keptWhy[r.URN] = unwritable(r)
 		case r.Custom && inComponent:
-			if built(r) {
+			if built(r) && !g.appsOwn(r) {
 				// In SST's bootstrap, which no stack has, it stays; in a bucket
 				// of the stack's, like the program's Assets, it goes with the
 				// bucket, which is emptied when it's deleted
@@ -198,6 +323,14 @@ func (g *generator) classify() error {
 			} else {
 				g.role[r.URN] = rolePart
 			}
+		case g.shared.opts.App && r.Custom && r.Parent == stack:
+			// What an SST app made itself, with Pulumi's own resources
+			if why := unwritable(r); why != "" {
+				g.role[r.URN] = roleProgram
+				g.keptWhy[r.URN] = why
+				continue
+			}
+			g.role[r.URN] = rolePart
 		default:
 			g.role[r.URN] = roleProgram
 		}
@@ -243,7 +376,7 @@ func (g *generator) classify() error {
 	// A part made with a provider of the program's is given it by name, and
 	// one SST made isn't written yet
 	for _, r := range g.resources {
-		if g.role[r.URN] != rolePart {
+		if _, ok := providerPackage(r.Type); g.role[r.URN] != rolePart || ok {
 			continue
 		}
 		provider := g.byURN[r.providerURN()]
@@ -255,6 +388,9 @@ func (g *generator) classify() error {
 		}
 		if g.role[provider.URN] == roleRegionProvider {
 			g.shared.usesRegionProvider = true
+			continue
+		}
+		if g.role[provider.URN] == rolePart {
 			continue
 		}
 		if g.role[provider.URN] != roleProgram {
@@ -296,6 +432,17 @@ func (g *generator) classify() error {
 	for _, r := range g.resources {
 		if strings.HasPrefix(r.Type, "pulumi:providers:") && g.role[r.URN] == roleProgram && isDefaultProvider(r) && !inUse[r.URN] {
 			g.remove(r, "a default provider nothing else in the state uses")
+		}
+	}
+	for _, r := range g.resources {
+		if g.role[r.URN] == roleProgram && r.Custom && !strings.HasPrefix(r.Type, "pulumi:providers:") {
+			g.plan.Kept = append(g.plan.Kept, r.URN)
+			if why := g.keptWhy[r.URN]; why != "" {
+				if g.plan.KeptWhy == nil {
+					g.plan.KeptWhy = map[resource.URN]string{}
+				}
+				g.plan.KeptWhy[r.URN] = why
+			}
 		}
 	}
 	return nil
@@ -343,7 +490,7 @@ func (g *generator) copyWorkers() error {
 		if g.plan.Inputs == nil {
 			g.plan.Inputs = map[resource.URN]map[string]string{}
 		}
-		g.plan.Inputs[r.URN] = map[string]string{"contentFile": filepath.Join(root, filepath.FromSlash(rel))}
+		g.plan.Inputs[r.URN] = map[string]string{"contentFile": filepath.Join(g.shared.opts.projectDir(), filepath.FromSlash(rel))}
 	}
 	return nil
 }
@@ -435,7 +582,7 @@ function regionProvider(region: string) {
       config[name] = value;
     }
   }
-  return new aws.Provider(` + "`" + regionProviderPrefix + "${region}`" + `, {
+  return new aws.Provider(` + "`" + RegionProviderPrefix + "${region}`" + `, {
     ...config,
     region: region as aws.Region,
   });
@@ -488,9 +635,9 @@ func withEnvironment(environment any, added map[string]any) any {
 	return result
 }
 
-// buildComment says how to switch a Node.js function from the last build
-// SST made to one made in the program
-func (g *generator) buildComment(r *stateResource) string {
+// nodeFunction is the handler of a Node.js function SST built, from the
+// folder of the project's Pulumi.yaml, or "" for another function
+func (g *generator) nodeFunction(r *stateResource) string {
 	if r.Type != "aws:lambda/function:Function" {
 		return ""
 	}
@@ -498,10 +645,88 @@ func (g *generator) buildComment(r *stateResource) string {
 	if !strings.HasPrefix(runtime, "nodejs") || r.Inputs["s3Key"] == nil {
 		return ""
 	}
-	handler, _ := recordedFunction(g.byURN[r.Parent])["handler"].(string)
+	fn := g.byURN[r.Parent]
+	handler, _ := recordedFunction(fn)["handler"].(string)
 	if handler == "" {
 		return ""
 	}
+	// One given a bundle, which the app builds itself: its links are in a
+	// folder of its own in it, not at its root
+	if build := g.functionBuild(r); build != nil && strings.HasPrefix(build.KeyFile, ".sst/") {
+		return ""
+	}
+	// A site's server, or another function in a site, built by its
+	// framework
+	for in := g.byURN[fn.Parent]; in != nil; in = g.byURN[in.Parent] {
+		if ssrSites[in.Type] {
+			return ""
+		}
+	}
+	// SST's handler is from the app's folder
+	opts := g.shared.opts
+	if opts.Root != "" && opts.projectDir() != opts.Root {
+		if rel, err := filepath.Rel(opts.projectDir(), opts.Root); err == nil {
+			handler = filepath.ToSlash(filepath.Join(rel, handler))
+		}
+	}
+	return handler
+}
+
+// functionBuild is where SST's last build of a Node.js function is, and
+// where its links are in it, for the eject to copy its links out of
+func (g *generator) functionBuild(r *stateResource) *FunctionBuild {
+	bucket, _ := revealed(r.Inputs["s3Bucket"]).(string)
+	key, _ := revealed(r.Inputs["s3Key"]).(string)
+	environment, _ := revealed(r.Inputs["environment"]).(map[string]any)
+	variables, _ := revealed(environment["variables"]).(map[string]any)
+	keyFile, _ := revealed(variables["SST_KEY_FILE"]).(string)
+	if bucket == "" || key == "" || keyFile == "" || variables["SST_KEY"] == nil {
+		return nil
+	}
+	return &FunctionBuild{Name: r.name(), Bucket: bucket, Key: key, KeyFile: keyFile, Path: LinksFolder + "/" + g.plan.Name + "/" + g.linksFile(r)}
+}
+
+// linksFile is the file a function's links are copied to. Two functions can
+// have one name, in components of two types, and are told apart by their URNs.
+func (g *generator) linksFile(r *stateResource) string {
+	for _, other := range g.resources {
+		if other.URN != r.URN && other.Type == r.Type && other.name() == r.name() {
+			sum := sha256.Sum256([]byte(keyOf(r.URN)))
+			return fmt.Sprintf("%s-%x.enc", r.name(), sum[:4])
+		}
+	}
+	return r.name() + ".enc"
+}
+
+// nodeBuildCall is the call to nodeBuild() that builds a Node.js function
+// in the program, with the links SST built it with, copied beside the
+// module, where the eject finds them
+func (g *generator) nodeBuildCall(r *stateResource, handler string) string {
 	g.shared.nodeBuild = true
-	return comment(fmt.Sprintf("The last build SST made of %s, in the asset bucket. To build it here, take out handler, s3Bucket and s3Key, and add ...nodeBuild(%s) from ./%s. SST_KEY and SST_KEY_FILE in its environment are for the links in SST's build: give the handler what it links to in its environment instead.", handler, quote(handler), strings.TrimSuffix(BuildFile, ".ts")), "  ")
+	build := g.functionBuild(r)
+	// In a Pulumi program, nothing copies them
+	if build == nil || !g.shared.opts.App {
+		return fmt.Sprintf("nodeBuild(%s)", quote(handler))
+	}
+	g.shared.usesPath = true
+	at := ""
+	if build.KeyFile != "resource.enc" {
+		at = ", linksAt: " + quote(build.KeyFile)
+	}
+	return fmt.Sprintf("nodeBuild(%s, { links: path.join(projectRoot, %s, pulumi.getStack(), %s)%s })", quote(handler), quote(LinksFolder), quote(g.linksFile(r)), at)
+}
+
+// buildComment says how to switch a Node.js function from the last build
+// SST made to one made in the program
+func (g *generator) buildComment(r *stateResource) string {
+	handler := g.nodeFunction(r)
+	if handler == "" || g.shared.opts.Build {
+		return ""
+	}
+	call := g.nodeBuildCall(r, handler)
+	text := fmt.Sprintf("The last build SST made of %s, in the asset bucket. To build it here, take out handler, s3Bucket and s3Key, and add ...%s from ./%s.", handler, call, strings.TrimSuffix(BuildFile, ".ts"))
+	if !g.shared.opts.App {
+		text += " SST_KEY and SST_KEY_FILE in its environment are for the links in SST's build: give the handler what it links to in its environment instead."
+	}
+	return comment(text, "  ")
 }

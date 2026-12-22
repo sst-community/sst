@@ -82,16 +82,12 @@ func Run(ctx context.Context, cfgPath, stack string, dryRun bool, out io.Writer)
 	}
 	edited := map[string][]byte{}
 	for _, sp := range plan.Stacks {
-		remove := map[resource.URN]bool{}
-		for _, urn := range sp.Remove {
-			remove[urn] = true
-		}
-		if edited[sp.Stack], err = withoutResources(plains[sp.Stack], remove, sp.Inputs); err != nil {
+		if edited[sp.Stack], err = sp.Edit(plains[sp.Stack]); err != nil {
 			return util.NewReadableError(err, fmt.Sprintf("Could not take SST's own resources out of the %q stack's state: %v", sp.Name, err))
 		}
 	}
 	if dryRun {
-		preview(out, plan)
+		Preview(out, plan)
 		return nil
 	}
 
@@ -451,9 +447,9 @@ func table(out io.Writer, rows [][]string) {
 	w.Flush()
 }
 
-// preview is what an eject would write, put in each stack's config and take
-// out of its state
-func preview(out io.Writer, plan *Plan) {
+// Preview prints what an eject would write, and what it would put in each
+// stack's config and take out of its state
+func Preview(out io.Writer, plan *Plan) {
 	fmt.Fprintf(out, "// %s\n%s", ModuleFile, plan.Module)
 	if plan.Build != "" {
 		fmt.Fprintf(out, "\n// %s\n%s", BuildFile, plan.Build)
